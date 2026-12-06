@@ -29,7 +29,7 @@ import math
 import re
 from collections import deque
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import matplotlib
 
@@ -132,9 +132,8 @@ def _md_table(frame: pd.DataFrame, max_rows: int | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """读取并规范化成交明细。"""
-    raw = pd.read_csv(path, low_memory=False, encoding="utf-8-sig")
+def _normalize_fill_columns(raw: pd.DataFrame) -> pd.DataFrame:
+    """把 legacy / rich 两种 schema 的原始列映射到统一字段。"""
     frame = pd.DataFrame(index=raw.index)
     frame["source_row"] = np.arange(len(raw), dtype=int)
     frame["order_id"] = _pick_column(raw, ["order_id", "client_order_id", "id"]).astype(str)
@@ -192,8 +191,11 @@ def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
         frame["modeled_total"] = raw["costs"].map(_parse_modeled_total)
     else:
         frame["modeled_total"] = np.nan
+    return frame
 
-    # 基础校验
+
+def _validate_fills(frame: pd.DataFrame) -> list[str]:
+    """基础校验：写入 ``is_valid`` 列，并返回无效行的原因列表。"""
     valid = (
         frame["fill_time"].notna()
         & frame["symbol"].notna()
@@ -203,39 +205,31 @@ def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
         & frame["fill_price"].gt(0)
         & frame["commission"].ge(0)
     )
-    invalid_reasons: list[str] = []
-    invalid_reasons.extend(
-        sorted(
-            {
-                f"row:{row}:{reason}"
-                for row, reason in zip(
-                    frame.index[~valid],
-                    np.select(
-                        [
-                            frame["fill_time"].isna(),
-                            frame["symbol"].isna() | frame["symbol"].eq(""),
-                            ~frame["side"].isin(VALID_SIDES),
-                            ~frame["qty"].gt(0),
-                            ~frame["fill_price"].gt(0),
-                            ~frame["commission"].ge(0),
-                        ],
-                        [
-                            "invalid_fill_time",
-                            "missing_symbol",
-                            "invalid_side",
-                            "invalid_qty",
-                            "invalid_fill_price",
-                            "invalid_commission",
-                        ],
-                        default="invalid_row",
-                    )[~valid],
-                )
-            }
-        )
+    reasons = np.select(
+        [
+            frame["fill_time"].isna(),
+            frame["symbol"].isna() | frame["symbol"].eq(""),
+            ~frame["side"].isin(VALID_SIDES),
+            ~frame["qty"].gt(0),
+            ~frame["fill_price"].gt(0),
+            ~frame["commission"].ge(0),
+        ],
+        [
+            "invalid_fill_time",
+            "missing_symbol",
+            "invalid_side",
+            "invalid_qty",
+            "invalid_fill_price",
+            "invalid_commission",
+        ],
+        default="invalid_row",
     )
     frame["is_valid"] = valid
+    return sorted({f"row:{row}:{reason}" for row, reason in zip(frame.index[~valid], reasons[~valid])})
 
-    # 参考价：优先 theoretical_price；否则按买卖方向剔除不利滑点。
+
+def _add_cost_columns(frame: pd.DataFrame) -> None:
+    """参考价：优先 theoretical_price；否则按买卖方向剔除不利滑点。"""
     reported_slip = frame["slip_reported"].abs()
     buy_side = frame["side"].isin(BUY_SIDES)
     implied_reference = np.where(
@@ -253,7 +247,19 @@ def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
     frame["commission_bps"] = (frame["commission"] / frame["notional"] * 1e4).round(8)
     frame["total_cost_bps"] = (frame["slip_bps"] + frame["commission_bps"]).round(8)
 
-    # 时间维度
+
+def _hour_bucket(hour: float) -> str:
+    if pd.isna(hour):
+        return "unknown"
+    if 0 <= hour < 8:
+        return "Asia/UTC+0-8"
+    if 8 <= hour < 16:
+        return "Europe/UTC+8-16"
+    return "US/UTC+16-24"
+
+
+def _add_time_columns(frame: pd.DataFrame) -> bool:
+    """写入时间维度列；返回日志是否带有日内时间。"""
     frame["fill_date"] = frame["fill_time"].dt.normalize()
     frame["signal_date"] = frame["signal_time"].dt.normalize()
     frame["year"] = frame["fill_time"].dt.year
@@ -264,19 +270,19 @@ def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
     frame["hour"] = frame["fill_time"].dt.hour
     frame["minute"] = frame["fill_time"].dt.minute
     has_intraday = bool(((frame["hour"] != 0) | (frame["minute"] != 0)).any())
-
-    def hour_bucket(hour: float) -> str:
-        if pd.isna(hour):
-            return "unknown"
-        if 0 <= hour < 8:
-            return "Asia/UTC+0-8"
-        if 8 <= hour < 16:
-            return "Europe/UTC+8-16"
-        return "US/UTC+16-24"
-
     frame["session"] = (
-        frame["hour"].map(hour_bucket) if has_intraday else frame["weekday_name"]
+        frame["hour"].map(_hour_bucket) if has_intraday else frame["weekday_name"]
     )
+    return has_intraday
+
+
+def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """读取并规范化成交明细。"""
+    raw = pd.read_csv(path, low_memory=False, encoding="utf-8-sig")
+    frame = _normalize_fill_columns(raw)
+    invalid_reasons = _validate_fills(frame)
+    _add_cost_columns(frame)
+    has_intraday = _add_time_columns(frame)
 
     diagnostics = {
         "rows": int(len(frame)),
@@ -302,151 +308,131 @@ def load_fills(path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def reconstruct_fifo(fills: pd.DataFrame, *, dust_notional: float = 1.0) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """按 symbol 使用 FIFO 重建闭合交易。
+def _make_trade(
+    symbol: str, lot: dict[str, Any], fill: pd.Series, matched: float, direction: str, dust_notional: float
+) -> dict[str, Any]:
+    """把一个开仓 lot 与一笔平仓成交配对成一条闭合交易记录。"""
+    entry_price = float(lot["price"])
+    exit_price = float(fill["fill_price"])
+    entry_ref = float(lot["reference_price"])
+    exit_ref = float(fill["reference_price"])
+    if direction == "long":
+        gross_fill = (exit_price - entry_price) * matched
+        gross_reference = (exit_ref - entry_ref) * matched
+    else:
+        gross_fill = (entry_price - exit_price) * matched
+        gross_reference = (entry_ref - exit_ref) * matched
 
-    规则与 ``backtest/reporting/trades.py`` 保持一致：
+    entry_notional = entry_price * matched
+    commission = (float(lot["unit_commission"]) + float(fill["commission"]) / float(fill["qty"])) * matched
+    slippage = (float(lot["unit_slip"]) + float(fill["slip_unit"])) * matched
+    net_pnl = gross_fill - commission
+    net_pnl_allcost = gross_reference - commission - slippage
+    holding_seconds = (fill["fill_time"] - lot["entry_time"]).total_seconds()
+    return {
+        "symbol": symbol,
+        "direction": direction,
+        "entry_strategy": lot["strategy"],
+        "exit_strategy": fill["strategy"],
+        "exit_reason": fill["exit_reason"],
+        "entry_order_id": lot["order_id"],
+        "exit_order_id": fill["order_id"],
+        "entry_time": lot["entry_time"],
+        "exit_time": fill["fill_time"],
+        "holding_days": holding_seconds / 86400.0,
+        "holding_hours": holding_seconds / 3600.0,
+        "qty": matched,
+        "entry_price": entry_price,
+        "exit_price": exit_price,
+        "entry_reference_price": entry_ref,
+        "exit_reference_price": exit_ref,
+        "entry_notional": entry_notional,
+        "exit_notional": exit_price * matched,
+        "gross_pnl_fill": gross_fill,
+        "gross_pnl_reference": gross_reference,
+        "commission": commission,
+        "slippage": slippage,
+        "net_pnl": net_pnl,
+        "net_pnl_allcost": net_pnl_allcost,
+        "gross_return": gross_reference / entry_notional if entry_notional else np.nan,
+        "gross_return_fill": gross_fill / entry_notional if entry_notional else np.nan,
+        "slippage_return": slippage / entry_notional if entry_notional else np.nan,
+        "commission_return": commission / entry_notional if entry_notional else np.nan,
+        "net_return": net_pnl / entry_notional if entry_notional else np.nan,
+        "cost_bps": (commission + slippage) / entry_notional * 1e4 if entry_notional else np.nan,
+        "entry_date": pd.Timestamp(lot["entry_time"]).normalize(),
+        "exit_date": pd.Timestamp(fill["fill_time"]).normalize(),
+        "is_dust": entry_notional < dust_notional,
+    }
 
-    - ``buy`` 先平空头，剩余开多头；
-    - ``sell`` 先平多头，剩余开空头；
-    - ``short`` 开空头；``cover`` 平空头，剩余开多头。
-    """
-    ordered = fills.sort_values(["fill_time", "source_row"], kind="stable")
-    closed: list[dict[str, Any]] = []
-    open_lots: list[dict[str, Any]] = []
 
-    for symbol, group in ordered.groupby("symbol", sort=False):
-        long_stack: deque[dict[str, Any]] = deque()
-        short_stack: deque[dict[str, Any]] = deque()
+def _close_against(
+    stack: deque[dict[str, Any]],
+    fill: pd.Series,
+    direction: str,
+    symbol: str,
+    closed: list[dict[str, Any]],
+    dust_notional: float,
+) -> float:
+    """用一笔成交按 FIFO 平掉 ``stack`` 中的 lot；返回未被消耗的剩余数量。"""
+    remaining = float(fill["qty"])
+    while remaining > 1e-12 and stack:
+        lot = stack.popleft()
+        matched = min(remaining, lot["qty"])
+        closed.append(_make_trade(symbol, lot, fill, matched, direction, dust_notional))
+        remaining -= matched
+        if lot["qty"] > matched:
+            lot["qty"] -= matched
+            stack.appendleft(lot)
+    return remaining
 
-        def make_trade(lot: dict[str, Any], fill: pd.Series, matched: float, direction: str) -> dict[str, Any]:
-            entry_price = float(lot["price"])
-            exit_price = float(fill["fill_price"])
-            entry_ref = float(lot["reference_price"])
-            exit_ref = float(fill["reference_price"])
-            if direction == "long":
-                gross_fill = (exit_price - entry_price) * matched
-                gross_reference = (exit_ref - entry_ref) * matched
-            else:
-                gross_fill = (entry_price - exit_price) * matched
-                gross_reference = (entry_ref - exit_ref) * matched
 
-            entry_notional = entry_price * matched
-            commission = (float(lot["unit_commission"]) + float(fill["commission"]) / float(fill["qty"])) * matched
-            slippage = (float(lot["unit_slip"]) + float(fill["slip_unit"])) * matched
-            net_pnl = gross_fill - commission
-            net_pnl_allcost = gross_reference - commission - slippage
-            holding_seconds = (fill["fill_time"] - lot["entry_time"]).total_seconds()
-            return {
-                "symbol": symbol,
-                "direction": direction,
-                "entry_strategy": lot["strategy"],
-                "exit_strategy": fill["strategy"],
-                "exit_reason": fill["exit_reason"],
-                "entry_order_id": lot["order_id"],
-                "exit_order_id": fill["order_id"],
-                "entry_time": lot["entry_time"],
-                "exit_time": fill["fill_time"],
-                "holding_days": holding_seconds / 86400.0,
-                "holding_hours": holding_seconds / 3600.0,
-                "qty": matched,
-                "entry_price": entry_price,
-                "exit_price": exit_price,
-                "entry_reference_price": entry_ref,
-                "exit_reference_price": exit_ref,
-                "entry_notional": entry_notional,
-                "exit_notional": exit_price * matched,
-                "gross_pnl_fill": gross_fill,
-                "gross_pnl_reference": gross_reference,
-                "commission": commission,
-                "slippage": slippage,
-                "net_pnl": net_pnl,
-                "net_pnl_allcost": net_pnl_allcost,
-                "gross_return": gross_reference / entry_notional if entry_notional else np.nan,
-                "gross_return_fill": gross_fill / entry_notional if entry_notional else np.nan,
-                "slippage_return": slippage / entry_notional if entry_notional else np.nan,
-                "commission_return": commission / entry_notional if entry_notional else np.nan,
-                "net_return": net_pnl / entry_notional if entry_notional else np.nan,
-                "cost_bps": (commission + slippage) / entry_notional * 1e4 if entry_notional else np.nan,
-                "entry_date": pd.Timestamp(lot["entry_time"]).normalize(),
-                "exit_date": pd.Timestamp(fill["fill_time"]).normalize(),
-                "is_dust": entry_notional < dust_notional,
-            }
+def _match_symbol_fills(
+    symbol: str,
+    group: pd.DataFrame,
+    closed: list[dict[str, Any]],
+    open_lots: list[dict[str, Any]],
+    dust_notional: float,
+) -> None:
+    """对单个 symbol 的成交序列做 FIFO 配对，结果追加到 ``closed`` / ``open_lots``。"""
+    long_stack: deque[dict[str, Any]] = deque()
+    short_stack: deque[dict[str, Any]] = deque()
 
-        for _, fill in group.iterrows():
-            side = str(fill["side"])
-            qty = float(fill["qty"])
-            lot_base = {
-                "price": float(fill["fill_price"]),
-                "reference_price": float(fill["reference_price"]),
-                "unit_commission": float(fill["commission"]) / qty,
-                "unit_slip": float(fill["slip_unit"]),
-                "entry_time": fill["fill_time"],
-                "strategy": fill["strategy"],
-                "order_id": fill["order_id"],
-            }
+    for _, fill in group.iterrows():
+        side = str(fill["side"])
+        qty = float(fill["qty"])
+        lot_base = {
+            "price": float(fill["fill_price"]),
+            "reference_price": float(fill["reference_price"]),
+            "unit_commission": float(fill["commission"]) / qty,
+            "unit_slip": float(fill["slip_unit"]),
+            "entry_time": fill["fill_time"],
+            "strategy": fill["strategy"],
+            "order_id": fill["order_id"],
+        }
 
-            if side == "buy":
-                remaining = qty
-                while remaining > 1e-12 and short_stack:
-                    lot = short_stack.popleft()
-                    matched = min(remaining, lot["qty"])
-                    closed.append(make_trade(lot, fill, matched, "short"))
-                    remaining -= matched
-                    if lot["qty"] > matched:
-                        lot["qty"] -= matched
-                        short_stack.appendleft(lot)
-                if remaining > 1e-12:
-                    long_stack.append({**lot_base, "qty": remaining})
+        if side in BUY_SIDES:
+            remaining = _close_against(short_stack, fill, "short", symbol, closed, dust_notional)
+            if remaining > 1e-12:
+                long_stack.append({**lot_base, "qty": remaining})
+        elif side == "sell":
+            remaining = _close_against(long_stack, fill, "long", symbol, closed, dust_notional)
+            if remaining > 1e-12:
+                short_stack.append({**lot_base, "qty": remaining})
+        elif side == "short":
+            short_stack.append({**lot_base, "qty": qty})
 
-            elif side == "sell":
-                remaining = qty
-                while remaining > 1e-12 and long_stack:
-                    lot = long_stack.popleft()
-                    matched = min(remaining, lot["qty"])
-                    closed.append(make_trade(lot, fill, matched, "long"))
-                    remaining -= matched
-                    if lot["qty"] > matched:
-                        lot["qty"] -= matched
-                        long_stack.appendleft(lot)
-                if remaining > 1e-12:
-                    short_stack.append({**lot_base, "qty": remaining})
+    for lot in long_stack:
+        open_lots.append({"symbol": symbol, "direction": "long", **lot})
+    for lot in short_stack:
+        open_lots.append({"symbol": symbol, "direction": "short", **lot})
 
-            elif side == "short":
-                short_stack.append({**lot_base, "qty": qty})
 
-            elif side == "cover":
-                remaining = qty
-                while remaining > 1e-12 and short_stack:
-                    lot = short_stack.popleft()
-                    matched = min(remaining, lot["qty"])
-                    closed.append(make_trade(lot, fill, matched, "short"))
-                    remaining -= matched
-                    if lot["qty"] > matched:
-                        lot["qty"] -= matched
-                        short_stack.appendleft(lot)
-                if remaining > 1e-12:
-                    long_stack.append({**lot_base, "qty": remaining})
-
-        for lot in long_stack:
-            open_lots.append({"symbol": symbol, "direction": "long", **lot})
-        for lot in short_stack:
-            open_lots.append({"symbol": symbol, "direction": "short", **lot})
-
-    trades = pd.DataFrame(closed)
-    if trades.empty:
-        return trades, {"closed_trades": 0, "open_lots": len(open_lots)}
-
-    trades = trades.sort_values(["exit_time", "entry_time", "symbol"], kind="stable").reset_index(drop=True)
-    trades.insert(0, "trade_id", [f"T{idx:06d}" for idx in range(1, len(trades) + 1)])
-    trades["holding_bucket"] = pd.cut(
-        trades["holding_days"].clip(lower=0),
-        bins=[-0.0001, 1, 3, 7, 14, 30, 90, 365, np.inf],
-        labels=["<=1d", "1-3d", "3-7d", "7-14d", "14-30d", "30-90d", "90-365d", ">365d"],
-    )
-
+def _fifo_diagnostics(
+    trades: pd.DataFrame, open_lots: list[dict[str, Any]], dust_notional: float
+) -> dict[str, Any]:
     open_frame = pd.DataFrame(open_lots)
-    diagnostics = {
+    return {
         "closed_trades": int(len(trades)),
         "dust_trades": int(trades["is_dust"].sum()),
         "economically_meaningful_trades": int((~trades["is_dust"]).sum()),
@@ -468,7 +454,36 @@ def reconstruct_fifo(fills: pd.DataFrame, *, dust_notional: float = 1.0) -> tupl
         "net_pnl": float(trades["net_pnl"].sum()),
         "net_pnl_allcost": float(trades["net_pnl_allcost"].sum()),
     }
-    return trades, diagnostics
+
+
+def reconstruct_fifo(fills: pd.DataFrame, *, dust_notional: float = 1.0) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """按 symbol 使用 FIFO 重建闭合交易。
+
+    规则与 ``backtest/reporting/trades.py`` 保持一致：
+
+    - ``buy`` 先平空头，剩余开多头；
+    - ``sell`` 先平多头，剩余开空头；
+    - ``short`` 开空头；``cover`` 平空头，剩余开多头。
+    """
+    ordered = fills.sort_values(["fill_time", "source_row"], kind="stable")
+    closed: list[dict[str, Any]] = []
+    open_lots: list[dict[str, Any]] = []
+
+    for symbol, group in ordered.groupby("symbol", sort=False):
+        _match_symbol_fills(str(symbol), group, closed, open_lots, dust_notional)
+
+    trades = pd.DataFrame(closed)
+    if trades.empty:
+        return trades, {"closed_trades": 0, "open_lots": len(open_lots)}
+
+    trades = trades.sort_values(["exit_time", "entry_time", "symbol"], kind="stable").reset_index(drop=True)
+    trades.insert(0, "trade_id", [f"T{idx:06d}" for idx in range(1, len(trades) + 1)])
+    trades["holding_bucket"] = pd.cut(
+        trades["holding_days"].clip(lower=0),
+        bins=[-0.0001, 1, 3, 7, 14, 30, 90, 365, np.inf],
+        labels=["<=1d", "1-3d", "3-7d", "7-14d", "14-30d", "30-90d", "90-365d", ">365d"],
+    )
+    return trades, _fifo_diagnostics(trades, open_lots, dust_notional)
 
 
 # ---------------------------------------------------------------------------
@@ -493,8 +508,6 @@ def drawdown_episodes(equity: pd.Series, top: int = 8) -> pd.DataFrame:
     """识别权益曲线的回撤区间。"""
     if equity.empty:
         return pd.DataFrame()
-    running_peak = equity.cummax()
-    drawdown = equity / running_peak - 1.0
     episodes: list[dict[str, Any]] = []
     in_episode = False
     peak_time = equity.index[0]
@@ -1082,24 +1095,10 @@ def _clip_series(series: pd.Series, lower: float = 0.01, upper: float = 0.99) ->
     return clean.clip(clean.quantile(lower), clean.quantile(upper))
 
 
-def make_charts(
-    out_dir: Path,
-    label: str,
-    equity_frame: pd.DataFrame,
-    account_series: dict[str, Any],
-    benchmark_series: pd.Series | None,
-    trades: pd.DataFrame,
-    feature_summaries: dict[str, pd.DataFrame],
-    cost_summaries: dict[str, pd.DataFrame],
-    fills: pd.DataFrame,
-) -> list[str]:
-    _setup_style()
-    charts: list[str] = []
-    out_dir.mkdir(parents=True, exist_ok=True)
-    equity = account_series["equity"]
-    drawdown = account_series["drawdown"]
-
-    # 1) 权益曲线 + 回撤
+def _chart_equity(
+    out_dir: Path, label: str, equity: pd.Series, drawdown: pd.Series, benchmark_series: pd.Series | None
+) -> str:
+    """1) 权益曲线 + 回撤。"""
     fig, axes = plt.subplots(2, 1, figsize=(11, 6.4), sharex=True, gridspec_kw={"height_ratios": [2, 1]})
     axes[0].plot(equity.index, equity.values, color="#1f77b4", linewidth=1.2, label="Strategy equity")
     if benchmark_series is not None and not benchmark_series.empty:
@@ -1117,162 +1116,171 @@ def make_charts(
     axes[1].set_xlabel("Date")
     axes[1].set_title("Underwater curve")
     _save(fig, out_dir / "01_equity_and_drawdown.png")
-    charts.append("01_equity_and_drawdown.png")
+    return "01_equity_and_drawdown.png"
 
-    # 2) 月度收益热力图 + 年度收益
-    monthly = account_series["monthly_returns"]
-    if len(monthly) > 1:
-        table = pd.DataFrame({"year": monthly.index.year, "month": monthly.index.month, "ret": monthly.values})
-        pivot = table.pivot_table(index="year", columns="month", values="ret", aggfunc="first").sort_index()
-        pivot = pivot.reindex(columns=range(1, 13))
-        fig, axes = plt.subplots(1, 2, figsize=(13, max(3.4, 0.36 * len(pivot) + 1.6)), gridspec_kw={"width_ratios": [3.4, 1]})
-        image = axes[0].imshow(pivot.values * 100, aspect="auto", cmap="RdYlGn", vmin=-10, vmax=10)
-        axes[0].set_xticks(range(12), [str(i) for i in range(1, 13)])
-        axes[0].set_yticks(range(len(pivot.index)), [str(y) for y in pivot.index])
-        axes[0].set_title("Monthly returns (%)")
-        for row in range(pivot.shape[0]):
-            for col in range(pivot.shape[1]):
-                value = pivot.values[row, col]
-                if pd.notna(value):
-                    axes[0].text(col, row, f"{value * 100:.1f}", ha="center", va="center", fontsize=7)
-        fig.colorbar(image, ax=axes[0], fraction=0.025, pad=0.02)
-        yearly = account_series["yearly_returns"]
-        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in yearly.values]
-        year_labels = [str(pd.Timestamp(y).year) for y in yearly.index]
-        axes[1].bar(year_labels, yearly.values * 100, color=colors, alpha=0.85)
-        axes[1].axhline(0, color="black", linewidth=0.6)
-        axes[1].set_title("Annual returns (%)")
-        axes[1].tick_params(axis="x", rotation=45)
-        _save(fig, out_dir / "02_monthly_returns.png")
-        charts.append("02_monthly_returns.png")
 
-    # 3) 逐笔收益 / 持仓时间 / 策略分布
-    data = trades.loc[~trades["is_dust"]].copy()
-    if not data.empty:
-        fig, axes = plt.subplots(1, 3, figsize=(13, 3.8))
-        returns = _clip_series(data["net_return"], 0.01, 0.99)
-        axes[0].hist(returns * 100, bins=40, color="#1f77b4", alpha=0.75)
-        axes[0].axvline(0, color="black", linewidth=0.8)
-        axes[0].set_title("Net return per trade (%)")
-        axes[0].set_xlabel("Net return (%)")
-        axes[0].set_ylabel("Trades")
+def _chart_monthly_returns(out_dir: Path, monthly: pd.Series, yearly: pd.Series) -> str:
+    """2) 月度收益热力图 + 年度收益。"""
+    table = pd.DataFrame({"year": monthly.index.year, "month": monthly.index.month, "ret": monthly.values})
+    pivot = table.pivot_table(index="year", columns="month", values="ret", aggfunc="first").sort_index()
+    pivot = pivot.reindex(columns=range(1, 13))
+    fig, axes = plt.subplots(1, 2, figsize=(13, max(3.4, 0.36 * len(pivot) + 1.6)), gridspec_kw={"width_ratios": [3.4, 1]})
+    image = axes[0].imshow(pivot.values * 100, aspect="auto", cmap="RdYlGn", vmin=-10, vmax=10)
+    axes[0].set_xticks(range(12), [str(i) for i in range(1, 13)])
+    axes[0].set_yticks(range(len(pivot.index)), [str(y) for y in pivot.index])
+    axes[0].set_title("Monthly returns (%)")
+    for row in range(pivot.shape[0]):
+        for col in range(pivot.shape[1]):
+            value = pivot.values[row, col]
+            if pd.notna(value):
+                axes[0].text(col, row, f"{value * 100:.1f}", ha="center", va="center", fontsize=7)
+    fig.colorbar(image, ax=axes[0], fraction=0.025, pad=0.02)
+    colors = ["#2ca02c" if value >= 0 else "#d62728" for value in yearly.values]
+    year_labels = [str(pd.Timestamp(y).year) for y in yearly.index]
+    axes[1].bar(year_labels, yearly.values * 100, color=colors, alpha=0.85)
+    axes[1].axhline(0, color="black", linewidth=0.6)
+    axes[1].set_title("Annual returns (%)")
+    axes[1].tick_params(axis="x", rotation=45)
+    _save(fig, out_dir / "02_monthly_returns.png")
+    return "02_monthly_returns.png"
 
-        holding = data["holding_days"].clip(lower=0.04)
-        bins = np.logspace(np.log10(max(holding.min(), 0.04)), np.log10(max(holding.max(), 1)), 35)
-        axes[1].hist(holding, bins=bins, color="#ff7f0e", alpha=0.75)
-        axes[1].set_xscale("log")
-        axes[1].set_title("Holding period (days, log scale)")
-        axes[1].set_xlabel("Days")
 
-        top_strategies = data["entry_strategy"].value_counts().head(6).index
-        plot_data = [data.loc[data["entry_strategy"] == name, "net_pnl"].values for name in top_strategies]
-        axes[2].boxplot(plot_data, tick_labels=list(top_strategies), showfliers=False)
-        axes[2].axhline(0, color="black", linewidth=0.8)
-        axes[2].set_title("Net PnL by entry strategy")
-        axes[2].set_ylabel("Net PnL")
-        axes[2].tick_params(axis="x", rotation=25)
-        _save(fig, out_dir / "03_trade_distributions.png")
-        charts.append("03_trade_distributions.png")
+def _chart_trade_distributions(out_dir: Path, data: pd.DataFrame) -> str:
+    """3) 逐笔收益 / 持仓时间 / 策略分布。"""
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.8))
+    returns = _clip_series(data["net_return"], 0.01, 0.99)
+    axes[0].hist(returns * 100, bins=40, color="#1f77b4", alpha=0.75)
+    axes[0].axvline(0, color="black", linewidth=0.8)
+    axes[0].set_title("Net return per trade (%)")
+    axes[0].set_xlabel("Net return (%)")
+    axes[0].set_ylabel("Trades")
 
-        # 4) 策略 / 品种归因
-        strategy_summary = summarize_groups(data, "entry_strategy")
-        symbol_summary = summarize_groups(data, "symbol")
-        fig, axes = plt.subplots(1, 2, figsize=(13, max(3.8, 0.35 * max(len(strategy_summary), len(symbol_summary)))))
-        strategy_plot = strategy_summary.sort_values("net_pnl")
-        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in strategy_plot["net_pnl"]]
-        axes[0].barh(strategy_plot["entry_strategy"], strategy_plot["net_pnl"], color=colors, alpha=0.85)
-        axes[0].axvline(0, color="black", linewidth=0.7)
-        axes[0].set_title("Net PnL by strategy")
-        axes[0].set_xlabel("Net PnL")
-        symbol_plot = symbol_summary.sort_values("net_pnl")
-        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in symbol_plot["net_pnl"]]
-        axes[1].barh(symbol_plot["symbol"], symbol_plot["net_pnl"], color=colors, alpha=0.85)
-        axes[1].axvline(0, color="black", linewidth=0.7)
-        axes[1].set_title("Net PnL by symbol")
-        axes[1].set_xlabel("Net PnL")
-        _save(fig, out_dir / "04_attribution.png")
-        charts.append("04_attribution.png")
+    holding = data["holding_days"].clip(lower=0.04)
+    bins = np.logspace(np.log10(max(holding.min(), 0.04)), np.log10(max(holding.max(), 1)), 35)
+    axes[1].hist(holding, bins=bins, color="#ff7f0e", alpha=0.75)
+    axes[1].set_xscale("log")
+    axes[1].set_title("Holding period (days, log scale)")
+    axes[1].set_xlabel("Days")
 
-        # 5) 时间序列：交易活动 + 滚动指标
-        data = data.sort_values("exit_time")
-        monthly_trades = data.set_index("exit_time").resample("ME").agg(
-            trades=("net_pnl", "size"), net_pnl=("net_pnl", "sum")
-        )
-        rolling_win = (data["net_pnl"] > 0).rolling(60, min_periods=20).mean()
-        rolling_pf = data["net_pnl"].rolling(60, min_periods=20).apply(_profit_factor, raw=False)
-        fig, axes = plt.subplots(3, 1, figsize=(11, 8), sharex=False)
-        axes[0].bar(monthly_trades.index, monthly_trades["trades"], width=24, color="#1f77b4", alpha=0.75)
-        axes[0].set_title("Trades closed per month")
-        axes[0].set_ylabel("Trades")
-        axes[1].bar(monthly_trades.index, monthly_trades["net_pnl"], width=24, color="#2ca02c", alpha=0.75)
-        axes[1].bar(
-            monthly_trades.index[monthly_trades["net_pnl"] < 0],
-            monthly_trades.loc[monthly_trades["net_pnl"] < 0, "net_pnl"],
-            width=24,
-            color="#d62728",
-            alpha=0.75,
-        )
-        axes[1].axhline(0, color="black", linewidth=0.6)
-        axes[1].set_title("Monthly net PnL")
-        axes[1].set_ylabel("Net PnL")
-        ax2 = axes[2]
-        ax2.plot(data["exit_time"], rolling_win * 100, color="#1f77b4", label="Rolling 60-trade win rate (%)")
-        ax2.set_ylabel("Win rate (%)", color="#1f77b4")
-        ax2.tick_params(axis="y", labelcolor="#1f77b4")
-        ax3 = ax2.twinx()
-        pf_values = rolling_pf.replace([np.inf, -np.inf], np.nan).clip(0, 5)
-        ax3.plot(data["exit_time"], pf_values, color="#ff7f0e", label="Rolling 60-trade profit factor")
-        ax3.set_ylabel("Profit factor", color="#ff7f0e")
-        ax3.tick_params(axis="y", labelcolor="#ff7f0e")
-        ax2.set_title("Rolling trade-quality metrics")
-        _save(fig, out_dir / "05_time_series.png")
-        charts.append("05_time_series.png")
+    top_strategies = data["entry_strategy"].value_counts().head(6).index
+    plot_data = [data.loc[data["entry_strategy"] == name, "net_pnl"].values for name in top_strategies]
+    axes[2].boxplot(plot_data, tick_labels=list(top_strategies), showfliers=False)
+    axes[2].axhline(0, color="black", linewidth=0.8)
+    axes[2].set_title("Net PnL by entry strategy")
+    axes[2].set_ylabel("Net PnL")
+    axes[2].tick_params(axis="x", rotation=25)
+    _save(fig, out_dir / "03_trade_distributions.png")
+    return "03_trade_distributions.png"
 
-        # 6) 价格特征
-        feature_keys = [key for key in ["vol_20d", "ma_60d_dist", "price_percentile_90d"] if key in feature_summaries]
-        if feature_keys:
-            fig, axes = plt.subplots(1, len(feature_keys), figsize=(4.3 * len(feature_keys), 3.6))
-            if len(feature_keys) == 1:
-                axes = [axes]
-            for axis, key in zip(axes, feature_keys):
-                summary = feature_summaries[key]
-                if summary.empty:
-                    axis.axis("off")
-                    continue
-                x = np.arange(len(summary))
-                axis.bar(x, summary["avg_net_return"] * 100, color="#1f77b4", alpha=0.75)
-                axis.axhline(0, color="black", linewidth=0.6)
-                axis.set_xticks(x, summary["bucket"].astype(str), rotation=0)
-                axis.set_title(f"Avg net return by {key}")
-                axis.set_ylabel("Avg net return (%)")
-                twin = axis.twinx()
-                twin.plot(x, summary["win_rate"] * 100, color="#ff7f0e", marker="o", linewidth=1)
-                twin.set_ylabel("Win rate (%)", color="#ff7f0e")
-                twin.set_ylim(0, 100)
-            _save(fig, out_dir / "06_price_features.png")
-            charts.append("06_price_features.png")
 
-        # 7) 持仓时间 vs 收益
-        fig, ax = plt.subplots(figsize=(7.4, 4.6))
-        scatter = ax.scatter(
-            data["holding_days"].clip(lower=0.04),
-            _clip_series(data["net_return"], 0.01, 0.99) * 100,
-            c=pd.factorize(data["entry_strategy"])[0],
-            s=np.clip(data["entry_notional"] / max(data["entry_notional"].median(), 1) * 12, 4, 80),
-            alpha=0.55,
-            cmap="tab10",
-        )
-        ax.set_xscale("log")
-        ax.axhline(0, color="black", linewidth=0.7)
-        ax.set_xlabel("Holding period (days, log)")
-        ax.set_ylabel("Net return (%)")
-        ax.set_title("Holding period vs net return")
-        handles, labels = scatter.legend_elements(prop="colors", num=min(6, data["entry_strategy"].nunique()))
-        ax.legend(handles, [data["entry_strategy"].unique()[i] for i in range(len(handles))], loc="best", fontsize=7)
-        _save(fig, out_dir / "07_holding_vs_return.png")
-        charts.append("07_holding_vs_return.png")
+def _chart_attribution(out_dir: Path, data: pd.DataFrame) -> str:
+    """4) 策略 / 品种归因。"""
+    strategy_summary = summarize_groups(data, "entry_strategy")
+    symbol_summary = summarize_groups(data, "symbol")
+    fig, axes = plt.subplots(1, 2, figsize=(13, max(3.8, 0.35 * max(len(strategy_summary), len(symbol_summary)))))
+    strategy_plot = strategy_summary.sort_values("net_pnl")
+    colors = ["#2ca02c" if value >= 0 else "#d62728" for value in strategy_plot["net_pnl"]]
+    axes[0].barh(strategy_plot["entry_strategy"], strategy_plot["net_pnl"], color=colors, alpha=0.85)
+    axes[0].axvline(0, color="black", linewidth=0.7)
+    axes[0].set_title("Net PnL by strategy")
+    axes[0].set_xlabel("Net PnL")
+    symbol_plot = symbol_summary.sort_values("net_pnl")
+    colors = ["#2ca02c" if value >= 0 else "#d62728" for value in symbol_plot["net_pnl"]]
+    axes[1].barh(symbol_plot["symbol"], symbol_plot["net_pnl"], color=colors, alpha=0.85)
+    axes[1].axvline(0, color="black", linewidth=0.7)
+    axes[1].set_title("Net PnL by symbol")
+    axes[1].set_xlabel("Net PnL")
+    _save(fig, out_dir / "04_attribution.png")
+    return "04_attribution.png"
 
-    # 8) 执行成本
+
+def _chart_time_series(out_dir: Path, data: pd.DataFrame) -> str:
+    """5) 时间序列：交易活动 + 滚动指标（``data`` 需已按 exit_time 排序）。"""
+    monthly_trades = data.set_index("exit_time").resample("ME").agg(
+        trades=("net_pnl", "size"), net_pnl=("net_pnl", "sum")
+    )
+    rolling_win = (data["net_pnl"] > 0).rolling(60, min_periods=20).mean()
+    rolling_pf = data["net_pnl"].rolling(60, min_periods=20).apply(_profit_factor, raw=False)
+    fig, axes = plt.subplots(3, 1, figsize=(11, 8), sharex=False)
+    axes[0].bar(monthly_trades.index, monthly_trades["trades"], width=24, color="#1f77b4", alpha=0.75)
+    axes[0].set_title("Trades closed per month")
+    axes[0].set_ylabel("Trades")
+    axes[1].bar(monthly_trades.index, monthly_trades["net_pnl"], width=24, color="#2ca02c", alpha=0.75)
+    axes[1].bar(
+        monthly_trades.index[monthly_trades["net_pnl"] < 0],
+        monthly_trades.loc[monthly_trades["net_pnl"] < 0, "net_pnl"],
+        width=24,
+        color="#d62728",
+        alpha=0.75,
+    )
+    axes[1].axhline(0, color="black", linewidth=0.6)
+    axes[1].set_title("Monthly net PnL")
+    axes[1].set_ylabel("Net PnL")
+    ax2 = axes[2]
+    ax2.plot(data["exit_time"], rolling_win * 100, color="#1f77b4", label="Rolling 60-trade win rate (%)")
+    ax2.set_ylabel("Win rate (%)", color="#1f77b4")
+    ax2.tick_params(axis="y", labelcolor="#1f77b4")
+    ax3 = ax2.twinx()
+    pf_values = rolling_pf.replace([np.inf, -np.inf], np.nan).clip(0, 5)
+    ax3.plot(data["exit_time"], pf_values, color="#ff7f0e", label="Rolling 60-trade profit factor")
+    ax3.set_ylabel("Profit factor", color="#ff7f0e")
+    ax3.tick_params(axis="y", labelcolor="#ff7f0e")
+    ax2.set_title("Rolling trade-quality metrics")
+    _save(fig, out_dir / "05_time_series.png")
+    return "05_time_series.png"
+
+
+def _chart_price_features(out_dir: Path, feature_summaries: dict[str, pd.DataFrame]) -> str | None:
+    """6) 价格特征分组；没有可用特征时返回 ``None``。"""
+    feature_keys = [key for key in ["vol_20d", "ma_60d_dist", "price_percentile_90d"] if key in feature_summaries]
+    if not feature_keys:
+        return None
+    fig, axes = plt.subplots(1, len(feature_keys), figsize=(4.3 * len(feature_keys), 3.6))
+    if len(feature_keys) == 1:
+        axes = [axes]
+    for axis, key in zip(axes, feature_keys):
+        summary = feature_summaries[key]
+        if summary.empty:
+            axis.axis("off")
+            continue
+        x = np.arange(len(summary))
+        axis.bar(x, summary["avg_net_return"] * 100, color="#1f77b4", alpha=0.75)
+        axis.axhline(0, color="black", linewidth=0.6)
+        axis.set_xticks(x, summary["bucket"].astype(str), rotation=0)
+        axis.set_title(f"Avg net return by {key}")
+        axis.set_ylabel("Avg net return (%)")
+        twin = axis.twinx()
+        twin.plot(x, summary["win_rate"] * 100, color="#ff7f0e", marker="o", linewidth=1)
+        twin.set_ylabel("Win rate (%)", color="#ff7f0e")
+        twin.set_ylim(0, 100)
+    _save(fig, out_dir / "06_price_features.png")
+    return "06_price_features.png"
+
+
+def _chart_holding_vs_return(out_dir: Path, data: pd.DataFrame) -> str:
+    """7) 持仓时间 vs 收益（``data`` 需已按 exit_time 排序，决定图例顺序）。"""
+    fig, ax = plt.subplots(figsize=(7.4, 4.6))
+    scatter = ax.scatter(
+        data["holding_days"].clip(lower=0.04),
+        _clip_series(data["net_return"], 0.01, 0.99) * 100,
+        c=pd.factorize(data["entry_strategy"])[0],
+        s=np.clip(data["entry_notional"] / max(data["entry_notional"].median(), 1) * 12, 4, 80),
+        alpha=0.55,
+        cmap="tab10",
+    )
+    ax.set_xscale("log")
+    ax.axhline(0, color="black", linewidth=0.7)
+    ax.set_xlabel("Holding period (days, log)")
+    ax.set_ylabel("Net return (%)")
+    ax.set_title("Holding period vs net return")
+    handles, labels = scatter.legend_elements(prop="colors", num=min(6, data["entry_strategy"].nunique()))
+    ax.legend(handles, [data["entry_strategy"].unique()[i] for i in range(len(handles))], loc="best", fontsize=7)
+    _save(fig, out_dir / "07_holding_vs_return.png")
+    return "07_holding_vs_return.png"
+
+
+def _chart_execution_cost(out_dir: Path, cost_summaries: dict[str, pd.DataFrame], fills: pd.DataFrame) -> str:
+    """8) 执行成本：按星期 / 月份 / 季度的平均滑点，以及名义金额 vs 滑点。"""
     weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     fig, axes = plt.subplots(2, 2, figsize=(12, 7))
     weekday_summary = cost_summaries.get("weekday_name")
@@ -1310,8 +1318,41 @@ def make_charts(
         if cost_data["slip_bps"].std(ddof=1) < 0.01:
             axes[1, 1].set_ylim(0, max(10.0, float(cost_data["slip_bps"].max()) * 1.5))
     _save(fig, out_dir / "08_execution_cost.png")
-    charts.append("08_execution_cost.png")
+    return "08_execution_cost.png"
 
+
+def make_charts(
+    out_dir: Path,
+    label: str,
+    equity_frame: pd.DataFrame,
+    account_series: dict[str, Any],
+    benchmark_series: pd.Series | None,
+    trades: pd.DataFrame,
+    feature_summaries: dict[str, pd.DataFrame],
+    cost_summaries: dict[str, pd.DataFrame],
+    fills: pd.DataFrame,
+) -> list[str]:
+    _setup_style()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    charts: list[str] = [
+        _chart_equity(out_dir, label, account_series["equity"], account_series["drawdown"], benchmark_series)
+    ]
+    monthly = account_series["monthly_returns"]
+    if len(monthly) > 1:
+        charts.append(_chart_monthly_returns(out_dir, monthly, account_series["yearly_returns"]))
+
+    data = trades.loc[~trades["is_dust"]].copy()
+    if not data.empty:
+        charts.append(_chart_trade_distributions(out_dir, data))
+        charts.append(_chart_attribution(out_dir, data))
+        data = data.sort_values("exit_time")
+        charts.append(_chart_time_series(out_dir, data))
+        feature_chart = _chart_price_features(out_dir, feature_summaries)
+        if feature_chart is not None:
+            charts.append(feature_chart)
+        charts.append(_chart_holding_vs_return(out_dir, data))
+
+    charts.append(_chart_execution_cost(out_dir, cost_summaries, fills))
     return charts
 
 
@@ -1489,38 +1530,21 @@ def _kpi_table(account: dict[str, Any], trade_metrics: dict[str, Any]) -> pd.Dat
     return pd.DataFrame(rows, columns=["指标", "数值"])
 
 
-def build_report(
-    *,
+def _report_summary(
     label: str,
     generated_at: str,
     trades_path: Path,
     equity_path: Path,
     benchmark_path: Path | None,
     out_dir: Path,
-    fill_diagnostics: dict[str, Any],
-    fifo_diagnostics: dict[str, Any],
     account: dict[str, Any],
     trade_metrics: dict[str, Any],
-    trades: pd.DataFrame,
-    fills: pd.DataFrame,
     strategy_summary: pd.DataFrame,
     symbol_summary: pd.DataFrame,
-    exit_summary: pd.DataFrame,
-    side_summary: pd.DataFrame,
-    holding_summary: pd.DataFrame,
-    feature_coverage: dict[str, Any],
-    feature_summaries: dict[str, pd.DataFrame],
-    cost_diagnostics: dict[str, Any],
-    cost_summaries: dict[str, pd.DataFrame],
     benchmark: dict[str, Any],
-    charts: list[str],
-    comparison: pd.DataFrame | None,
-    warnings: list[str],
-) -> str:
-    lines: list[str] = []
-    add = lines.append
-
-    add(f"# 交易历史日志：数据建模与绩效分析\n")
+    add: Callable[[str], None],
+) -> tuple[pd.Series | None, pd.Series | None]:
+    add("# 交易历史日志：数据建模与绩效分析\n")
     add(f"- **数据集**：`{label}`")
     add(f"- **成交日志**：`{trades_path}`")
     add(f"- **权益曲线**：`{equity_path}`")
@@ -1554,7 +1578,10 @@ def build_report(
 
     add(_md_table(_kpi_table(account, trade_metrics)))
     add("")
+    return best_strategy, worst_strategy
 
+
+def _report_data_model(fill_diagnostics: dict[str, Any], fifo_diagnostics: dict[str, Any], add: Callable[[str], None]) -> None:
     add("## 2. 数据建模与质量\n")
     add("### 2.1 三层数据模型\n")
     add("```text\n"
@@ -1624,6 +1651,15 @@ def build_report(
         add("无效记录示例：")
         add("```text\n" + "\n".join(fill_diagnostics["invalid_reasons"][:20]) + "\n```\n")
 
+
+def _report_behavior(
+    trade_metrics: dict[str, Any],
+    strategy_summary: pd.DataFrame,
+    symbol_summary: pd.DataFrame,
+    exit_summary: pd.DataFrame,
+    holding_summary: pd.DataFrame,
+    add: Callable[[str], None],
+) -> None:
     add("## 3. 交易行为特征\n")
     behavior_rows = [
         ("交易笔数", f"{trade_metrics.get('trades', 0):,}"),
@@ -1706,6 +1742,12 @@ def build_report(
     add(_md_table(holding_table))
     add("")
 
+
+def _report_price_features(
+    feature_coverage: dict[str, Any],
+    feature_summaries: dict[str, pd.DataFrame],
+    add: Callable[[str], None],
+) -> None:
     add("## 4. 价格特征\n")
     add(f"价格特征使用 `data/binance/1d` 的日线 OHLCV，并按 entry_date 向后对齐（不使用当日收盘后的数据）。"
         f"覆盖情况：{feature_coverage.get('trades_with_symbol_features', 0)} / {feature_coverage.get('total_trades', 0)} 笔交易有品种级特征，"
@@ -1767,6 +1809,8 @@ def build_report(
         add("\n> 注：以上为单变量分组结果，可能混合了策略、品种与时间段差异；"
             "若要判断因果，需要在策略/品种内部分层后再比较。\n")
 
+
+def _report_time_series(account: dict[str, Any], add: Callable[[str], None]) -> None:
     add("## 5. 时间序列分析\n")
     yearly_rows = []
     for year, value in account.get("yearly_returns", {}).items():
@@ -1805,6 +1849,8 @@ def build_report(
     add("时间序列图包含：权益曲线与水下曲线（图 1）、月度收益热力图（图 2）、"
         "月度交易活动与滚动胜率/盈亏比（图 5）。\n")
 
+
+def _report_fifo_trades(trades: pd.DataFrame, add: Callable[[str], None]) -> None:
     add("## 6. FIFO 配对与逐笔交易\n")
     add("FIFO 配对按 `symbol` 独立维护多头/空头队列：开仓 lot 进入队列，平仓成交按时间优先消耗最早 lot；"
         "部分成交会拆分为多笔闭合交易。每笔交易同时记录成交价口径与参考价口径，便于区分“价格收益”和“成本拖累”。\n")
@@ -1834,6 +1880,13 @@ def build_report(
     add("")
     add("完整逐笔明细见 `trades_fifo.csv`；成交明细见 `fills_clean.csv`。\n")
 
+
+def _report_account(
+    account: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    benchmark: dict[str, Any],
+    add: Callable[[str], None],
+) -> None:
     add("## 7. 账户级核心绩效\n")
     add(_md_table(_kpi_table(account, trade_metrics)))
     add("")
@@ -1860,6 +1913,12 @@ def build_report(
         add("> 注：基准为价格指数，未扣交易成本、滑点与风险预算，不能直接视为可交易替代品；"
             "其作用是对照市场 beta，而不是评价策略是否“应该”跑赢。\n")
 
+
+def _report_cost_overview(
+    cost_diagnostics: dict[str, Any],
+    cost_summaries: dict[str, pd.DataFrame],
+    add: Callable[[str], None],
+) -> None:
     add("## 8. 执行成本与成交时段\n")
     add(f"共分析 **{cost_diagnostics.get('fills', 0):,}** 笔成交，成交名义金额 **{_fmt_money(cost_diagnostics.get('turnover'))}**；"
         f"平均滑点 **{_fmt_num(cost_diagnostics.get('mean_slip_bps'), 2)} bps**，"
@@ -1910,6 +1969,13 @@ def build_report(
         add(_md_table(table))
         add("")
 
+
+def _report_cost_drivers(
+    fills: pd.DataFrame,
+    cost_diagnostics: dict[str, Any],
+    cost_summaries: dict[str, pd.DataFrame],
+    add: Callable[[str], None],
+) -> None:
     if "spread_bps" in fills.columns:
         add("### 8.4 成本分解（rich schema）\n")
         component_rows = []
@@ -1977,6 +2043,16 @@ def build_report(
             "其差异可能混合了行情波动率、年份与品种结构变化。若需要真正的 session 结论，"
             "必须把 `fill_time` 补齐到小时/分钟并记录 quote/mid。\n")
 
+
+def _report_findings(
+    account: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    strategy_summary: pd.DataFrame,
+    cost_diagnostics: dict[str, Any],
+    add: Callable[[str], None],
+    best_strategy: pd.Series | None,
+    worst_strategy: pd.Series | None,
+) -> None:
     add("## 9. 结论与建议\n")
     add("### 9.1 主要发现\n")
     cagr_value = _safe_float(account.get("cagr")) or 0.0
@@ -2027,6 +2103,8 @@ def build_report(
         ))
     add("")
 
+
+def _report_recommendations(add: Callable[[str], None]) -> None:
     add("### 9.2 建议\n")
     add("- **数据层**：把成交时间补齐到秒/毫秒，并记录真实 mid/quote、成交方向、participation rate；"
         "否则无法可靠评估小时级 session、点差与冲击成本。")
@@ -2037,6 +2115,18 @@ def build_report(
     add("- **风控层**：以 MDD、滚动 Sharpe、连续亏损笔数为触发器，结合回撤预算动态缩放仓位。")
     add("")
 
+
+def _report_appendix(
+    label: str,
+    trades_path: Path,
+    equity_path: Path,
+    benchmark_path: Path | None,
+    out_dir: Path,
+    charts: list[str],
+    comparison: pd.DataFrame | None,
+    warnings: list[str],
+    add: Callable[[str], None],
+) -> None:
     if comparison is not None and not comparison.empty:
         add("## 10. 多组回测横向对比\n")
         comp_table = _format_table(
@@ -2097,6 +2187,70 @@ def build_report(
     add("- 价格特征仅使用 entry_date 之前最近一个交易日的数据，避免未来函数；OHLCV 覆盖不足的区间会缺失。")
     add("")
 
+
+def build_report(
+    *,
+    label: str,
+    generated_at: str,
+    trades_path: Path,
+    equity_path: Path,
+    benchmark_path: Path | None,
+    out_dir: Path,
+    fill_diagnostics: dict[str, Any],
+    fifo_diagnostics: dict[str, Any],
+    account: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    trades: pd.DataFrame,
+    fills: pd.DataFrame,
+    strategy_summary: pd.DataFrame,
+    symbol_summary: pd.DataFrame,
+    exit_summary: pd.DataFrame,
+    side_summary: pd.DataFrame,
+    holding_summary: pd.DataFrame,
+    feature_coverage: dict[str, Any],
+    feature_summaries: dict[str, pd.DataFrame],
+    cost_diagnostics: dict[str, Any],
+    cost_summaries: dict[str, pd.DataFrame],
+    benchmark: dict[str, Any],
+    charts: list[str],
+    comparison: pd.DataFrame | None,
+    warnings: list[str],
+) -> str:
+    lines: list[str] = []
+    add = lines.append
+    best_strategy, worst_strategy = _report_summary(
+        label,
+        generated_at,
+        trades_path,
+        equity_path,
+        benchmark_path,
+        out_dir,
+        account,
+        trade_metrics,
+        strategy_summary,
+        symbol_summary,
+        benchmark,
+        add,
+    )
+    _report_data_model(fill_diagnostics, fifo_diagnostics, add)
+    _report_behavior(trade_metrics, strategy_summary, symbol_summary, exit_summary, holding_summary, add)
+    _report_price_features(feature_coverage, feature_summaries, add)
+    _report_time_series(account, add)
+    _report_fifo_trades(trades, add)
+    _report_account(account, trade_metrics, benchmark, add)
+    _report_cost_overview(cost_diagnostics, cost_summaries, add)
+    _report_cost_drivers(fills, cost_diagnostics, cost_summaries, add)
+    _report_findings(
+        account,
+        trade_metrics,
+        strategy_summary,
+        cost_diagnostics,
+        add,
+        best_strategy,
+        worst_strategy,
+    )
+    _report_recommendations(add)
+    _report_appendix(label, trades_path, equity_path, benchmark_path, out_dir, charts, comparison, warnings, add)
     return "\n".join(lines)
 
 
@@ -2141,34 +2295,16 @@ def _records(frame: pd.DataFrame | None) -> list[dict[str, Any]]:
     return _json_safe(normalized.to_dict(orient="records"))
 
 
-def save_outputs(
-    *,
+def _save_core_tables(
     out_dir: Path,
     fills: pd.DataFrame,
     trades: pd.DataFrame,
-    account: dict[str, Any],
-    account_series: dict[str, Any],
-    trade_metrics: dict[str, Any],
-    fill_diagnostics: dict[str, Any],
-    fifo_diagnostics: dict[str, Any],
     strategy_summary: pd.DataFrame,
     symbol_summary: pd.DataFrame,
     exit_summary: pd.DataFrame,
-    side_summary: pd.DataFrame,
     holding_summary: pd.DataFrame,
-    feature_coverage: dict[str, Any],
-    feature_summaries: dict[str, pd.DataFrame],
-    cost_diagnostics: dict[str, Any],
-    cost_summaries: dict[str, pd.DataFrame],
-    benchmark: dict[str, Any],
-    label: str,
-    generated_at: str,
-    warnings: list[str],
-    comparison: pd.DataFrame | None,
-) -> dict[str, Path]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written: dict[str, Path] = {}
-
+    written: dict[str, Path],
+) -> None:
     fill_columns = [
         "order_id",
         "symbol",
@@ -2217,6 +2353,8 @@ def save_outputs(
         frame.to_csv(path, index=False, encoding="utf-8-sig")
         written[name] = path
 
+
+def _save_account_tables(out_dir: Path, account_series: dict[str, Any], written: dict[str, Path]) -> None:
     monthly = account_series["monthly_returns"]
     monthly_frame = pd.DataFrame({"month": monthly.index.strftime("%Y-%m"), "return": monthly.values})
     path = out_dir / "monthly_returns.csv"
@@ -2235,6 +2373,8 @@ def save_outputs(
         drawdowns.to_csv(path, index=False, encoding="utf-8-sig")
         written["drawdown_episodes"] = path
 
+
+def _save_cost_summary(out_dir: Path, cost_summaries: dict[str, pd.DataFrame], written: dict[str, Path]) -> None:
     combined = []
     for dimension, frame in cost_summaries.items():
         if frame is None or frame.empty:
@@ -2247,6 +2387,28 @@ def save_outputs(
         pd.concat(combined, ignore_index=True).to_csv(path, index=False, encoding="utf-8-sig")
         written["session_cost_summary"] = path
 
+
+def _save_metrics_json(
+    out_dir: Path,
+    account: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    fill_diagnostics: dict[str, Any],
+    fifo_diagnostics: dict[str, Any],
+    strategy_summary: pd.DataFrame,
+    symbol_summary: pd.DataFrame,
+    exit_summary: pd.DataFrame,
+    holding_summary: pd.DataFrame,
+    feature_coverage: dict[str, Any],
+    feature_summaries: dict[str, pd.DataFrame],
+    cost_diagnostics: dict[str, Any],
+    cost_summaries: dict[str, pd.DataFrame],
+    benchmark: dict[str, Any],
+    label: str,
+    generated_at: str,
+    warnings: list[str],
+    comparison: pd.DataFrame | None,
+    written: dict[str, Path],
+) -> None:
     payload = {
         "label": label,
         "generated_at": generated_at,
@@ -2269,6 +2431,68 @@ def save_outputs(
     path = out_dir / "metrics.json"
     path.write_text(json.dumps(_json_safe(payload), ensure_ascii=False, indent=2), encoding="utf-8")
     written["metrics"] = path
+
+
+def save_outputs(
+    *,
+    out_dir: Path,
+    fills: pd.DataFrame,
+    trades: pd.DataFrame,
+    account: dict[str, Any],
+    account_series: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    fill_diagnostics: dict[str, Any],
+    fifo_diagnostics: dict[str, Any],
+    strategy_summary: pd.DataFrame,
+    symbol_summary: pd.DataFrame,
+    exit_summary: pd.DataFrame,
+    side_summary: pd.DataFrame,
+    holding_summary: pd.DataFrame,
+    feature_coverage: dict[str, Any],
+    feature_summaries: dict[str, pd.DataFrame],
+    cost_diagnostics: dict[str, Any],
+    cost_summaries: dict[str, pd.DataFrame],
+    benchmark: dict[str, Any],
+    label: str,
+    generated_at: str,
+    warnings: list[str],
+    comparison: pd.DataFrame | None,
+) -> dict[str, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: dict[str, Path] = {}
+    _save_core_tables(
+        out_dir,
+        fills,
+        trades,
+        strategy_summary,
+        symbol_summary,
+        exit_summary,
+        holding_summary,
+        written,
+    )
+    _save_account_tables(out_dir, account_series, written)
+    _save_cost_summary(out_dir, cost_summaries, written)
+    _save_metrics_json(
+        out_dir,
+        account,
+        trade_metrics,
+        fill_diagnostics,
+        fifo_diagnostics,
+        strategy_summary,
+        symbol_summary,
+        exit_summary,
+        holding_summary,
+        feature_coverage,
+        feature_summaries,
+        cost_diagnostics,
+        cost_summaries,
+        benchmark,
+        label,
+        generated_at,
+        warnings,
+        comparison,
+        written,
+    )
     return written
 
 
@@ -2285,36 +2509,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    trades_path = Path(args.trades).expanduser().resolve()
-    equity_path = Path(args.equity).expanduser().resolve()
-    benchmark_path = Path(args.benchmark).expanduser().resolve() if args.benchmark else None
-    ohlcv_dir = Path(args.ohlcv_dir).expanduser().resolve() if args.ohlcv_dir else None
-    out_dir = Path(args.out_dir).expanduser().resolve()
-    label = args.label or trades_path.parent.name
-    generated_at = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    if not trades_path.exists():
-        raise FileNotFoundError(f"trades file not found: {trades_path}")
-    if not equity_path.exists():
-        raise FileNotFoundError(f"equity file not found: {equity_path}")
-
-    fills, fill_diagnostics = load_fills(trades_path)
-    trades, fifo_diagnostics = reconstruct_fifo(fills, dust_notional=args.dust_notional)
-    equity_frame = load_equity(equity_path)
-    account, account_series = compute_account_metrics(equity_frame)
-    trade_metrics = compute_trade_metrics(trades)
-
-    if trades.empty:
-        raise ValueError("FIFO reconstruction produced no closed trades")
-
-    strategy_summary = summarize_groups(trades, "entry_strategy")
-    symbol_summary = summarize_groups(trades, "symbol")
-    exit_summary = summarize_groups(trades, "exit_reason")
-    side_summary = summarize_groups(trades, "direction")
-    holding_summary = summarize_groups(trades, "holding_bucket")
-
+def _feature_group_summaries(ohlcv_dir: Path | None, benchmark_path: Path | None, trades: pd.DataFrame) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
     feature_trades, feature_coverage = add_market_features(trades, ohlcv_dir, benchmark_path)
     feature_column_map = {
         "vol_20d": "mkt_vol_20d" if "mkt_vol_20d" in feature_trades.columns else "bench_vol_20d",
@@ -2326,7 +2521,10 @@ def main(argv: list[str] | None = None) -> int:
         summary = summarize_feature_quintiles(feature_trades, column, name)
         if not summary.empty:
             feature_summaries[name] = summary
+    return feature_coverage, feature_summaries
 
+
+def _cost_group_summaries(fills: pd.DataFrame, fill_diagnostics: dict[str, Any]) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
     cost_diagnostics = execution_cost_diagnostics(fills)
     cost_summaries = {
         "weekday_name": summarize_costs(fills, "weekday_name"),
@@ -2338,10 +2536,10 @@ def main(argv: list[str] | None = None) -> int:
     }
     if fill_diagnostics.get("has_intraday_time"):
         cost_summaries["session"] = summarize_costs(fills, "session")
+    return cost_diagnostics, cost_summaries
 
-    benchmark_series = load_benchmark(benchmark_path)
-    benchmark = benchmark_diagnostics(account_series["equity"], benchmark_series)
 
+def _load_comparison(out_dir: Path, args: argparse.Namespace) -> pd.DataFrame | None:
     comparison = None
     if args.compare_dir:
         compare_path = Path(args.compare_dir).expanduser().resolve()
@@ -2349,7 +2547,17 @@ def main(argv: list[str] | None = None) -> int:
             comparison = compare_archived_runs(
                 compare_path, out_dir / "comparison", dust_notional=args.dust_notional
             )
+    return comparison
 
+
+def _collect_warnings(
+    fifo_diagnostics: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    args: argparse.Namespace,
+    fill_diagnostics: dict[str, Any],
+    cost_diagnostics: dict[str, Any],
+    feature_coverage: dict[str, Any],
+) -> list[str]:
     warnings: list[str] = []
     if not fill_diagnostics.get("has_intraday_time"):
         warnings.append(
@@ -2379,7 +2587,38 @@ def main(argv: list[str] | None = None) -> int:
             )
     if not math.isfinite(trade_metrics.get("profit_factor", np.nan)):
         warnings.append("Profit Factor 为无穷大（没有亏损交易或亏损为 0），报告中以“—”展示。")
+    return warnings
 
+
+def _render_outputs(
+    out_dir: Path,
+    fifo_diagnostics: dict[str, Any],
+    trade_metrics: dict[str, Any],
+    account_series: dict[str, Any],
+    generated_at: str,
+    fills: pd.DataFrame,
+    account: dict[str, Any],
+    label: str,
+    fill_diagnostics: dict[str, Any],
+    equity_frame: pd.DataFrame,
+    equity_path: Path,
+    trades_path: Path,
+    benchmark_path: Path | None,
+    trades: pd.DataFrame,
+    benchmark: dict[str, Any],
+    benchmark_series: pd.Series | None,
+    comparison: pd.DataFrame | None,
+    cost_diagnostics: dict[str, Any],
+    cost_summaries: dict[str, pd.DataFrame],
+    exit_summary: pd.DataFrame,
+    feature_coverage: dict[str, Any],
+    feature_summaries: dict[str, pd.DataFrame],
+    holding_summary: pd.DataFrame,
+    side_summary: pd.DataFrame,
+    strategy_summary: pd.DataFrame,
+    symbol_summary: pd.DataFrame,
+    warnings: list[str],
+) -> dict[str, Path]:
     charts = make_charts(
         out_dir,
         label,
@@ -2447,7 +2686,18 @@ def main(argv: list[str] | None = None) -> int:
     report_path = out_dir / "report.md"
     report_path.write_text(report, encoding="utf-8")
     written["report"] = report_path
+    return written
 
+
+def _print_run_summary(
+    out_dir: Path,
+    trade_metrics: dict[str, Any],
+    account: dict[str, Any],
+    label: str,
+    fill_diagnostics: dict[str, Any],
+    trades: pd.DataFrame,
+    written: dict[str, Path],
+) -> None:
     print(f"[ok] label={label}")
     print(
         f"[ok] fills={fill_diagnostics['valid_fills']:,} closed_trades={len(trades):,} "
@@ -2460,6 +2710,86 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[ok] output={out_dir}")
     for name, path in written.items():
         print(f"     - {name}: {path.name}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    trades_path = Path(args.trades).expanduser().resolve()
+    equity_path = Path(args.equity).expanduser().resolve()
+    benchmark_path = Path(args.benchmark).expanduser().resolve() if args.benchmark else None
+    ohlcv_dir = Path(args.ohlcv_dir).expanduser().resolve() if args.ohlcv_dir else None
+    out_dir = Path(args.out_dir).expanduser().resolve()
+    label = args.label or trades_path.parent.name
+    generated_at = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    if not trades_path.exists():
+        raise FileNotFoundError(f"trades file not found: {trades_path}")
+    if not equity_path.exists():
+        raise FileNotFoundError(f"equity file not found: {equity_path}")
+
+    fills, fill_diagnostics = load_fills(trades_path)
+    trades, fifo_diagnostics = reconstruct_fifo(fills, dust_notional=args.dust_notional)
+    equity_frame = load_equity(equity_path)
+    account, account_series = compute_account_metrics(equity_frame)
+    trade_metrics = compute_trade_metrics(trades)
+
+    if trades.empty:
+        raise ValueError("FIFO reconstruction produced no closed trades")
+    strategy_summary = summarize_groups(trades, "entry_strategy")
+    symbol_summary = summarize_groups(trades, "symbol")
+    exit_summary = summarize_groups(trades, "exit_reason")
+    side_summary = summarize_groups(trades, "direction")
+    holding_summary = summarize_groups(trades, "holding_bucket")
+
+    feature_coverage, feature_summaries = _feature_group_summaries(ohlcv_dir, benchmark_path, trades)
+
+    cost_diagnostics, cost_summaries = _cost_group_summaries(fills, fill_diagnostics)
+
+    benchmark_series = load_benchmark(benchmark_path)
+    benchmark = benchmark_diagnostics(account_series["equity"], benchmark_series)
+
+    comparison = _load_comparison(out_dir, args)
+
+    warnings = _collect_warnings(
+        fifo_diagnostics,
+        trade_metrics,
+        args,
+        fill_diagnostics,
+        cost_diagnostics,
+        feature_coverage,
+    )
+
+    written = _render_outputs(
+        out_dir,
+        fifo_diagnostics,
+        trade_metrics,
+        account_series,
+        generated_at,
+        fills,
+        account,
+        label,
+        fill_diagnostics,
+        equity_frame,
+        equity_path,
+        trades_path,
+        benchmark_path,
+        trades,
+        benchmark,
+        benchmark_series,
+        comparison,
+        cost_diagnostics,
+        cost_summaries,
+        exit_summary,
+        feature_coverage,
+        feature_summaries,
+        holding_summary,
+        side_summary,
+        strategy_summary,
+        symbol_summary,
+        warnings,
+    )
+
+    _print_run_summary(out_dir, trade_metrics, account, label, fill_diagnostics, trades, written)
     return 0
 
 

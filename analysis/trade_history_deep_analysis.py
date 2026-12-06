@@ -672,11 +672,7 @@ def exposure_analysis(
     else:
         invested = exposure_ratio
 
-    cash_drag = np.nan
-    if "cash" in equity_frame.columns and benchmark is not None and not benchmark.empty:
-        bench_ret = benchmark.reindex(equity.index).ffill().pct_change()
-        cash_weight = (cash / equity).clip(lower=0, upper=1)
-        cash_drag = None
+    cash_drag = None
 
     summary = {
         "days": int(len(equity)),
@@ -1079,6 +1075,241 @@ def _save(fig: plt.Figure, path: Path) -> None:
     plt.close(fig)
 
 
+def _chart_significance(out_dir: Path, boot_trade: dict[str, Any], boot_account: dict[str, Any], charts: list[str]) -> None:
+    fig, axes = plt.subplots(1, 4, figsize=(14, 3.6))
+    specs = [
+        ("Win rate", boot_trade["win_rate"], 0.5, "%", 100),
+        ("Profit factor", boot_trade["profit_factor"], 1.0, "x", 1),
+        ("Expectancy", boot_trade["expectancy"], 0.0, "$", 1),
+        ("Terminal return", boot_account["terminal_return"], 0.0, "%", 100),
+    ]
+    for axis, (title, stats, reference, unit, scale) in zip(axes, specs):
+        p05, p50, p95 = stats["p05"] * scale, stats["p50"] * scale, stats["p95"] * scale
+        axis.errorbar([0], [p50], yerr=[[p50 - p05], [p95 - p50]], fmt="o", color="#1f77b4", capsize=6)
+        axis.axhline(reference * scale, color="#d62728", linewidth=0.8, linestyle="--")
+        axis.set_title(title)
+        axis.set_xticks([])
+        axis.set_ylabel(unit)
+        axis.text(
+            0.05,
+            0.95,
+            f"5%: {p05:,.2f}\n50%: {p50:,.2f}\n95%: {p95:,.2f}",
+            transform=axis.transAxes,
+            va="top",
+            fontsize=7,
+        )
+    _save(fig, out_dir / "10_significance.png")
+    charts.append("10_significance.png")
+
+
+def _chart_alpha_beta(out_dir: Path, main_data: dict[str, Any], alpha: dict[str, Any], charts: list[str]) -> None:
+    if alpha.get("available"):
+        equity = main_data["account_series"]["equity"]
+        bench = main_data["benchmark"].reindex(equity.index).ffill()
+        joined = pd.concat([equity.pct_change(), bench.pct_change()], axis=1).dropna()
+        joined.columns = ["strategy", "benchmark"]
+        x = joined["benchmark"].to_numpy() * 100
+        y = joined["strategy"].to_numpy() * 100
+        fig, ax = plt.subplots(figsize=(6.6, 4.8))
+        ax.scatter(x, y, s=5, alpha=0.25, color="#1f77b4")
+        line_x = np.linspace(np.quantile(x, 0.005), np.quantile(x, 0.995), 50)
+        ax.plot(
+            line_x,
+            (alpha["alpha_daily"] + alpha["beta"] * line_x / 100) * 100,
+            color="#d62728",
+            linewidth=1.5,
+            label="OLS fit",
+        )
+        ax.set_xlim(np.quantile(x, 0.005), np.quantile(x, 0.995))
+        ax.set_ylim(np.quantile(y, 0.005), np.quantile(y, 0.995))
+        ax.set_xlabel("Benchmark daily return (%)")
+        ax.set_ylabel("Strategy daily return (%)")
+        ax.set_title("Strategy vs benchmark daily returns")
+        ax.text(
+            0.03,
+            0.97,
+            f"alpha(ann)={alpha['alpha_annualized']*100:.2f}% (t={alpha['alpha_t']:.2f})\n"
+            f"beta={alpha['beta']:.3f}\nIR={alpha['information_ratio']:.2f}\nR2={alpha['r_squared']:.3f}",
+            transform=ax.transAxes,
+            va="top",
+            fontsize=8,
+        )
+        ax.legend(loc="lower right")
+        _save(fig, out_dir / "11_alpha_beta.png")
+        charts.append("11_alpha_beta.png")
+
+
+def _chart_cost_stress(out_dir: Path, stress: pd.DataFrame, breakeven: float, charts: list[str]) -> None:
+    if not stress.empty:
+        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+        axes[0].plot(stress["multiplier"], stress["net_pnl"] / 1000, marker="o", color="#1f77b4")
+        axes[0].axhline(0, color="#d62728", linewidth=0.8, linestyle="--")
+        axes[0].axvline(breakeven, color="#d62728", linewidth=0.8, linestyle=":")
+        axes[0].set_title(f"Net PnL vs cost multiplier (breakeven {breakeven:.2f}x)")
+        axes[0].set_xlabel("Cost multiplier")
+        axes[0].set_ylabel("Net PnL ($k)")
+        axes[1].plot(stress["multiplier"], stress["profit_factor"], marker="o", color="#ff7f0e")
+        axes[1].axhline(1.0, color="#d62728", linewidth=0.8, linestyle="--")
+        axes[1].axvline(breakeven, color="#d62728", linewidth=0.8, linestyle=":")
+        axes[1].set_title("Profit factor vs cost multiplier")
+        axes[1].set_xlabel("Cost multiplier")
+        axes[1].set_ylabel("Profit factor")
+        _save(fig, out_dir / "12_cost_stress.png")
+        charts.append("12_cost_stress.png")
+
+
+def _chart_r_multiple(out_dir: Path, r_detail: pd.DataFrame, r_exit: pd.DataFrame, charts: list[str]) -> None:
+    if not r_detail.empty:
+        fig, axes = plt.subplots(2, 2, figsize=(12, 7))
+        r = r_detail["r_net"].clip(-2, 6)
+        axes[0, 0].hist(r.dropna(), bins=35, color="#1f77b4", alpha=0.8)
+        axes[0, 0].axvline(0, color="black", linewidth=0.8)
+        axes[0, 0].set_title("R-multiple distribution (clipped -2..6)")
+        axes[0, 0].set_xlabel("R")
+        axes[0, 0].set_ylabel("Trades")
+        axes[0, 1].scatter(
+            r_detail["mae_r"].clip(0, 1.2),
+            r_detail["mfe_r"].clip(0, 8),
+            c=np.where(r_detail["net_pnl"] > 0, "#2ca02c", "#d62728"),
+            s=14,
+            alpha=0.55,
+        )
+        axes[0, 1].set_title("MAE-R vs MFE-R")
+        axes[0, 1].set_xlabel("MAE (R)")
+        axes[0, 1].set_ylabel("MFE (R)")
+        exit_sorted = r_exit.sort_values("avg_r")
+        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in exit_sorted["avg_r"]]
+        axes[1, 0].barh(exit_sorted["exit_reason"], exit_sorted["avg_r"], color=colors, alpha=0.85)
+        axes[1, 0].axvline(0, color="black", linewidth=0.7)
+        axes[1, 0].set_title("Average R by exit reason")
+        axes[1, 0].set_xlabel("Average R")
+        exit_net = r_exit.sort_values("net_pnl")
+        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in exit_net["net_pnl"]]
+        axes[1, 1].barh(exit_net["exit_reason"], exit_net["net_pnl"], color=colors, alpha=0.85)
+        axes[1, 1].axvline(0, color="black", linewidth=0.7)
+        axes[1, 1].set_title("Net PnL by exit reason")
+        axes[1, 1].set_xlabel("Net PnL")
+        _save(fig, out_dir / "13_r_multiple.png")
+        charts.append("13_r_multiple.png")
+
+
+def _chart_exposure_risk(
+    out_dir: Path,
+    exposure_series: pd.DataFrame,
+    risk_table: pd.DataFrame,
+    risk_corr: pd.DataFrame,
+    charts: list[str],
+) -> None:
+    if not exposure_series.empty and not risk_table.empty:
+        fig, axes = plt.subplots(2, 2, figsize=(13, 8))
+        exposure_series["invested_ratio"].rolling(30, min_periods=1).mean().plot(
+            ax=axes[0, 0], color="#1f77b4", linewidth=1.0
+        )
+        axes[0, 0].set_title("Invested ratio (30d rolling mean)")
+        axes[0, 0].set_ylabel("Ratio")
+        exposure_series["concurrent_positions"].rolling(30, min_periods=1).mean().plot(
+            ax=axes[0, 1], color="#ff7f0e", linewidth=1.0
+        )
+        axes[0, 1].set_title("Concurrent positions (30d rolling mean)")
+        axes[0, 1].set_ylabel("Positions")
+        risk_plot = risk_table.sort_values("risk_contribution")
+        axes[1, 0].barh(risk_plot["symbol"], risk_plot["risk_contribution"] * 100, color="#9467bd", alpha=0.85)
+        axes[1, 0].set_title("Risk contribution by symbol (variance share, %)")
+        axes[1, 0].set_xlabel("%")
+        corr = risk_corr.copy()
+        im = axes[1, 1].imshow(corr.values, cmap="RdYlGn", vmin=-1, vmax=1)
+        axes[1, 1].set_xticks(range(len(corr.columns)), corr.columns, rotation=90, fontsize=7)
+        axes[1, 1].set_yticks(range(len(corr.index)), corr.index, fontsize=7)
+        axes[1, 1].set_title("Daily PnL correlation")
+        fig.colorbar(im, ax=axes[1, 1], fraction=0.03, pad=0.02)
+        _save(fig, out_dir / "14_exposure_risk.png")
+        charts.append("14_exposure_risk.png")
+
+
+def _chart_excess_stress(
+    out_dir: Path,
+    excess_by_strategy: pd.DataFrame,
+    stress_table: pd.DataFrame,
+    charts: list[str],
+) -> None:
+    if not excess_by_strategy.empty and not stress_table.empty:
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
+        plot = excess_by_strategy.sort_values("avg_excess")
+        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in plot["avg_excess"]]
+        axes[0].barh(plot["entry_strategy"], plot["avg_excess"] * 100, color=colors, alpha=0.85)
+        axes[0].axvline(0, color="black", linewidth=0.7)
+        axes[0].set_title("Average excess return vs symbol buy & hold")
+        axes[0].set_xlabel("Excess return per trade (%)")
+        stress_plot = stress_table.copy()
+        x = np.arange(len(stress_plot))
+        axes[1].bar(
+            x - 0.2,
+            stress_plot["strategy_return"] * 100,
+            width=0.4,
+            label="Strategy return",
+            color="#1f77b4",
+        )
+        axes[1].bar(
+            x + 0.2,
+            stress_plot["strategy_mdd"] * 100,
+            width=0.4,
+            label="Strategy MDD",
+            color="#d62728",
+            alpha=0.75,
+        )
+        axes[1].set_xticks(x, stress_plot["window"], rotation=25, fontsize=7)
+        axes[1].axhline(0, color="black", linewidth=0.6)
+        axes[1].set_title("Stress windows")
+        axes[1].set_ylabel("%")
+        axes[1].legend()
+        _save(fig, out_dir / "15_excess_stress.png")
+        charts.append("15_excess_stress.png")
+
+
+def _chart_execution_health(
+    out_dir: Path,
+    execution_outcome: pd.DataFrame,
+    stop_table: pd.DataFrame,
+    health_transitions: pd.DataFrame,
+    rich_equity: pd.Series,
+    charts: list[str],
+) -> None:
+    fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
+    outcome_plot = execution_outcome.groupby("outcome")["count"].sum().sort_values(ascending=False)
+    axes[0].bar(outcome_plot.index.astype(str), outcome_plot.values, color="#1f77b4", alpha=0.85)
+    axes[0].set_title("Execution outcomes")
+    axes[0].set_ylabel("Count")
+    stop_plot = stop_table.set_index("action")["count"] if not stop_table.empty else pd.Series(dtype=float)
+    axes[1].bar(stop_plot.index.astype(str), stop_plot.values, color="#ff7f0e", alpha=0.85)
+    axes[1].set_title("Protective stop actions")
+    axes[1].set_ylabel("Count")
+    axes[2].plot(rich_equity.index, rich_equity.values, color="#1f77b4", linewidth=1.0)
+    for at in health_transitions["at"]:
+        axes[2].axvline(at, color="#d62728", linewidth=0.6, alpha=0.45)
+    axes[2].set_title("Rich equity with health transitions")
+    axes[2].set_ylabel("Equity")
+    _save(fig, out_dir / "16_execution_health.png")
+    charts.append("16_execution_health.png")
+
+
+def _chart_capacity(out_dir: Path, cap_main_bucket: pd.DataFrame, cap_rich_bucket: pd.DataFrame, charts: list[str]) -> None:
+    if not cap_main_bucket.empty or not cap_rich_bucket.empty:
+        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+        for axis, bucket, title in [
+            (axes[0], cap_main_bucket, "Main: slippage by participation quintile"),
+            (axes[1], cap_rich_bucket, "Rich: slippage by participation quintile"),
+        ]:
+            if bucket is None or bucket.empty:
+                axis.axis("off")
+                continue
+            axis.bar(bucket["bucket"].astype(str), bucket["mean_slip_bps"], color="#1f77b4", alpha=0.8)
+            axis.set_title(title)
+            axis.set_ylabel("Mean slippage (bps)")
+            axis.set_xlabel("Participation quintile")
+        _save(fig, out_dir / "17_capacity.png")
+        charts.append("17_capacity.png")
+
+
 def make_charts(
     out_dir: Path,
     *,
@@ -1119,206 +1350,14 @@ def make_charts(
     )
     charts: list[str] = []
 
-    fig, axes = plt.subplots(1, 4, figsize=(14, 3.6))
-    specs = [
-        ("Win rate", boot_trade["win_rate"], 0.5, "%", 100),
-        ("Profit factor", boot_trade["profit_factor"], 1.0, "x", 1),
-        ("Expectancy", boot_trade["expectancy"], 0.0, "$", 1),
-        ("Terminal return", boot_account["terminal_return"], 0.0, "%", 100),
-    ]
-    for axis, (title, stats, reference, unit, scale) in zip(axes, specs):
-        p05, p50, p95 = stats["p05"] * scale, stats["p50"] * scale, stats["p95"] * scale
-        axis.errorbar([0], [p50], yerr=[[p50 - p05], [p95 - p50]], fmt="o", color="#1f77b4", capsize=6)
-        axis.axhline(reference * scale, color="#d62728", linewidth=0.8, linestyle="--")
-        axis.set_title(title)
-        axis.set_xticks([])
-        axis.set_ylabel(unit)
-        axis.text(
-            0.05,
-            0.95,
-            f"5%: {p05:,.2f}\n50%: {p50:,.2f}\n95%: {p95:,.2f}",
-            transform=axis.transAxes,
-            va="top",
-            fontsize=7,
-        )
-    _save(fig, out_dir / "10_significance.png")
-    charts.append("10_significance.png")
-
-    if alpha.get("available"):
-        equity = main_data["account_series"]["equity"]
-        bench = main_data["benchmark"].reindex(equity.index).ffill()
-        joined = pd.concat([equity.pct_change(), bench.pct_change()], axis=1).dropna()
-        joined.columns = ["strategy", "benchmark"]
-        x = joined["benchmark"].to_numpy() * 100
-        y = joined["strategy"].to_numpy() * 100
-        fig, ax = plt.subplots(figsize=(6.6, 4.8))
-        ax.scatter(x, y, s=5, alpha=0.25, color="#1f77b4")
-        line_x = np.linspace(np.quantile(x, 0.005), np.quantile(x, 0.995), 50)
-        ax.plot(
-            line_x,
-            (alpha["alpha_daily"] + alpha["beta"] * line_x / 100) * 100,
-            color="#d62728",
-            linewidth=1.5,
-            label="OLS fit",
-        )
-        ax.set_xlim(np.quantile(x, 0.005), np.quantile(x, 0.995))
-        ax.set_ylim(np.quantile(y, 0.005), np.quantile(y, 0.995))
-        ax.set_xlabel("Benchmark daily return (%)")
-        ax.set_ylabel("Strategy daily return (%)")
-        ax.set_title("Strategy vs benchmark daily returns")
-        ax.text(
-            0.03,
-            0.97,
-            f"alpha(ann)={alpha['alpha_annualized']*100:.2f}% (t={alpha['alpha_t']:.2f})\n"
-            f"beta={alpha['beta']:.3f}\nIR={alpha['information_ratio']:.2f}\nR2={alpha['r_squared']:.3f}",
-            transform=ax.transAxes,
-            va="top",
-            fontsize=8,
-        )
-        ax.legend(loc="lower right")
-        _save(fig, out_dir / "11_alpha_beta.png")
-        charts.append("11_alpha_beta.png")
-
-    if not stress.empty:
-        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
-        axes[0].plot(stress["multiplier"], stress["net_pnl"] / 1000, marker="o", color="#1f77b4")
-        axes[0].axhline(0, color="#d62728", linewidth=0.8, linestyle="--")
-        axes[0].axvline(breakeven, color="#d62728", linewidth=0.8, linestyle=":")
-        axes[0].set_title(f"Net PnL vs cost multiplier (breakeven {breakeven:.2f}x)")
-        axes[0].set_xlabel("Cost multiplier")
-        axes[0].set_ylabel("Net PnL ($k)")
-        axes[1].plot(stress["multiplier"], stress["profit_factor"], marker="o", color="#ff7f0e")
-        axes[1].axhline(1.0, color="#d62728", linewidth=0.8, linestyle="--")
-        axes[1].axvline(breakeven, color="#d62728", linewidth=0.8, linestyle=":")
-        axes[1].set_title("Profit factor vs cost multiplier")
-        axes[1].set_xlabel("Cost multiplier")
-        axes[1].set_ylabel("Profit factor")
-        _save(fig, out_dir / "12_cost_stress.png")
-        charts.append("12_cost_stress.png")
-
-    if not r_detail.empty:
-        fig, axes = plt.subplots(2, 2, figsize=(12, 7))
-        r = r_detail["r_net"].clip(-2, 6)
-        axes[0, 0].hist(r.dropna(), bins=35, color="#1f77b4", alpha=0.8)
-        axes[0, 0].axvline(0, color="black", linewidth=0.8)
-        axes[0, 0].set_title("R-multiple distribution (clipped -2..6)")
-        axes[0, 0].set_xlabel("R")
-        axes[0, 0].set_ylabel("Trades")
-        axes[0, 1].scatter(
-            r_detail["mae_r"].clip(0, 1.2),
-            r_detail["mfe_r"].clip(0, 8),
-            c=np.where(r_detail["net_pnl"] > 0, "#2ca02c", "#d62728"),
-            s=14,
-            alpha=0.55,
-        )
-        axes[0, 1].set_title("MAE-R vs MFE-R")
-        axes[0, 1].set_xlabel("MAE (R)")
-        axes[0, 1].set_ylabel("MFE (R)")
-        exit_sorted = r_exit.sort_values("avg_r")
-        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in exit_sorted["avg_r"]]
-        axes[1, 0].barh(exit_sorted["exit_reason"], exit_sorted["avg_r"], color=colors, alpha=0.85)
-        axes[1, 0].axvline(0, color="black", linewidth=0.7)
-        axes[1, 0].set_title("Average R by exit reason")
-        axes[1, 0].set_xlabel("Average R")
-        exit_net = r_exit.sort_values("net_pnl")
-        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in exit_net["net_pnl"]]
-        axes[1, 1].barh(exit_net["exit_reason"], exit_net["net_pnl"], color=colors, alpha=0.85)
-        axes[1, 1].axvline(0, color="black", linewidth=0.7)
-        axes[1, 1].set_title("Net PnL by exit reason")
-        axes[1, 1].set_xlabel("Net PnL")
-        _save(fig, out_dir / "13_r_multiple.png")
-        charts.append("13_r_multiple.png")
-
-    if not exposure_series.empty and not risk_table.empty:
-        fig, axes = plt.subplots(2, 2, figsize=(13, 8))
-        exposure_series["invested_ratio"].rolling(30, min_periods=1).mean().plot(
-            ax=axes[0, 0], color="#1f77b4", linewidth=1.0
-        )
-        axes[0, 0].set_title("Invested ratio (30d rolling mean)")
-        axes[0, 0].set_ylabel("Ratio")
-        exposure_series["concurrent_positions"].rolling(30, min_periods=1).mean().plot(
-            ax=axes[0, 1], color="#ff7f0e", linewidth=1.0
-        )
-        axes[0, 1].set_title("Concurrent positions (30d rolling mean)")
-        axes[0, 1].set_ylabel("Positions")
-        risk_plot = risk_table.sort_values("risk_contribution")
-        axes[1, 0].barh(risk_plot["symbol"], risk_plot["risk_contribution"] * 100, color="#9467bd", alpha=0.85)
-        axes[1, 0].set_title("Risk contribution by symbol (variance share, %)")
-        axes[1, 0].set_xlabel("%")
-        corr = risk_corr.copy()
-        im = axes[1, 1].imshow(corr.values, cmap="RdYlGn", vmin=-1, vmax=1)
-        axes[1, 1].set_xticks(range(len(corr.columns)), corr.columns, rotation=90, fontsize=7)
-        axes[1, 1].set_yticks(range(len(corr.index)), corr.index, fontsize=7)
-        axes[1, 1].set_title("Daily PnL correlation")
-        fig.colorbar(im, ax=axes[1, 1], fraction=0.03, pad=0.02)
-        _save(fig, out_dir / "14_exposure_risk.png")
-        charts.append("14_exposure_risk.png")
-
-    if not excess_by_strategy.empty and not stress_table.empty:
-        fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
-        plot = excess_by_strategy.sort_values("avg_excess")
-        colors = ["#2ca02c" if value >= 0 else "#d62728" for value in plot["avg_excess"]]
-        axes[0].barh(plot["entry_strategy"], plot["avg_excess"] * 100, color=colors, alpha=0.85)
-        axes[0].axvline(0, color="black", linewidth=0.7)
-        axes[0].set_title("Average excess return vs symbol buy & hold")
-        axes[0].set_xlabel("Excess return per trade (%)")
-        stress_plot = stress_table.copy()
-        x = np.arange(len(stress_plot))
-        axes[1].bar(
-            x - 0.2,
-            stress_plot["strategy_return"] * 100,
-            width=0.4,
-            label="Strategy return",
-            color="#1f77b4",
-        )
-        axes[1].bar(
-            x + 0.2,
-            stress_plot["strategy_mdd"] * 100,
-            width=0.4,
-            label="Strategy MDD",
-            color="#d62728",
-            alpha=0.75,
-        )
-        axes[1].set_xticks(x, stress_plot["window"], rotation=25, fontsize=7)
-        axes[1].axhline(0, color="black", linewidth=0.6)
-        axes[1].set_title("Stress windows")
-        axes[1].set_ylabel("%")
-        axes[1].legend()
-        _save(fig, out_dir / "15_excess_stress.png")
-        charts.append("15_excess_stress.png")
-
-    fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
-    outcome_plot = execution_outcome.groupby("outcome")["count"].sum().sort_values(ascending=False)
-    axes[0].bar(outcome_plot.index.astype(str), outcome_plot.values, color="#1f77b4", alpha=0.85)
-    axes[0].set_title("Execution outcomes")
-    axes[0].set_ylabel("Count")
-    stop_plot = stop_table.set_index("action")["count"] if not stop_table.empty else pd.Series(dtype=float)
-    axes[1].bar(stop_plot.index.astype(str), stop_plot.values, color="#ff7f0e", alpha=0.85)
-    axes[1].set_title("Protective stop actions")
-    axes[1].set_ylabel("Count")
-    axes[2].plot(rich_equity.index, rich_equity.values, color="#1f77b4", linewidth=1.0)
-    for at in health_transitions["at"]:
-        axes[2].axvline(at, color="#d62728", linewidth=0.6, alpha=0.45)
-    axes[2].set_title("Rich equity with health transitions")
-    axes[2].set_ylabel("Equity")
-    _save(fig, out_dir / "16_execution_health.png")
-    charts.append("16_execution_health.png")
-
-    if not cap_main_bucket.empty or not cap_rich_bucket.empty:
-        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
-        for axis, bucket, title in [
-            (axes[0], cap_main_bucket, "Main: slippage by participation quintile"),
-            (axes[1], cap_rich_bucket, "Rich: slippage by participation quintile"),
-        ]:
-            if bucket is None or bucket.empty:
-                axis.axis("off")
-                continue
-            axis.bar(bucket["bucket"].astype(str), bucket["mean_slip_bps"], color="#1f77b4", alpha=0.8)
-            axis.set_title(title)
-            axis.set_ylabel("Mean slippage (bps)")
-            axis.set_xlabel("Participation quintile")
-        _save(fig, out_dir / "17_capacity.png")
-        charts.append("17_capacity.png")
+    _chart_significance(out_dir, boot_trade, boot_account, charts)
+    _chart_alpha_beta(out_dir, main_data, alpha, charts)
+    _chart_cost_stress(out_dir, stress, breakeven, charts)
+    _chart_r_multiple(out_dir, r_detail, r_exit, charts)
+    _chart_exposure_risk(out_dir, exposure_series, risk_table, risk_corr, charts)
+    _chart_excess_stress(out_dir, excess_by_strategy, stress_table, charts)
+    _chart_execution_health(out_dir, execution_outcome, stop_table, health_transitions, rich_equity, charts)
+    _chart_capacity(out_dir, cap_main_bucket, cap_rich_bucket, charts)
 
     return charts
 
@@ -1333,31 +1372,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    main_dir = Path(args.main_dir).resolve()
-    rich_dir = Path(args.rich_dir).resolve()
-    ohlcv_dir = Path(args.ohlcv_dir).resolve()
-    out_dir = Path(args.out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    main_data = load_dataset(main_dir / "trades.csv", main_dir / "equity.csv", main_dir / "benchmark.csv")
-    rich_data = load_dataset(rich_dir / "trades.csv", rich_dir / "equity_engine.csv", None)
-
-    main_trades = main_data["trades"]
-    rich_trades = rich_data["trades"]
-    main_equity = main_data["account_series"]["equity"]
-    rich_equity = rich_data["account_series"]["equity"]
-
-    boot_trade_main = bootstrap_trade_ci(main_trades)
-    boot_trade_rich = bootstrap_trade_ci(rich_trades)
-    boot_acct_main = block_bootstrap_account(main_equity)
-    boot_acct_rich = block_bootstrap_account(rich_equity)
-    psr_main = probabilistic_sharpe(main_data["account_series"]["returns"])
-    psr_rich = probabilistic_sharpe(rich_data["account_series"]["returns"])
-
-    trial_sharpes = []
-    comparison_path = Path(args.comparison).resolve() if args.comparison else None
+def _trial_sharpes(
+    comparison_arg: str | None, main_data: dict[str, Any], rich_data: dict[str, Any]
+) -> tuple[list[float], list[float]]:
+    """Sharpe ratios of the candidate runs: every trial, and the long-sample (3498d) trials only."""
+    comparison_path = Path(comparison_arg).resolve() if comparison_arg else None
     if comparison_path and comparison_path.exists():
         comparison = pd.read_csv(comparison_path)
         trial_sharpes = comparison["sharpe"].dropna().tolist()
@@ -1371,132 +1390,231 @@ def main(argv: list[str] | None = None) -> int:
         if comparison_path and comparison_path.exists()
         else trial_sharpes
     )
-    dsr_main = deflated_sharpe(main_data["account_series"]["returns"], trial_sharpes)
-    dsr_rich = deflated_sharpe(rich_data["account_series"]["returns"], trial_sharpes)
-    dsr_main_long = deflated_sharpe(main_data["account_series"]["returns"], long_trials)
-    dsr_rich_long = deflated_sharpe(rich_data["account_series"]["returns"], long_trials)
+    return trial_sharpes, long_trials
 
-    alpha_main = alpha_beta(main_equity, main_data["benchmark"])
-    alpha_rich = alpha_beta(rich_equity, None)
 
-    stress_main, breakeven_main, cost_ratio_main = cost_stress(
-        main_trades, main_equity, [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
-    )
-    stress_rich, breakeven_rich, cost_ratio_rich = cost_stress(
-        rich_trades, rich_equity, [1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 12.0]
-    )
-    funding_main = funding_sensitivity(main_trades, [0.0001, 0.0003, 0.0005, 0.001])
-    funding_rich = funding_sensitivity(rich_trades, [0.0001, 0.0003, 0.0005, 0.001])
+def _significance_checks(
+    main_data: dict[str, Any], rich_data: dict[str, Any], comparison_arg: str | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Bootstrap intervals, PSR and deflated Sharpe as payload fragments for (main, rich).
 
-    recon_main = reconcile_main(
-        main_trades, main_data["trade_metrics"], main_data["account"], main_dir / "report.txt"
-    )
-    recon_rich, event_match, position_match = reconcile_rich(
-        rich_trades, rich_data["trade_metrics"], rich_data["fifo_diag"], rich_dir
-    )
+    The bootstrap calls draw from the module-level ``RNG``, so their order is part of the reproducible output.
+    """
+    main_returns = main_data["account_series"]["returns"]
+    rich_returns = rich_data["account_series"]["returns"]
+    boot_trade_main = bootstrap_trade_ci(main_data["trades"])
+    boot_trade_rich = bootstrap_trade_ci(rich_data["trades"])
+    boot_acct_main = block_bootstrap_account(main_data["account_series"]["equity"])
+    boot_acct_rich = block_bootstrap_account(rich_data["account_series"]["equity"])
+    psr_main = probabilistic_sharpe(main_returns)
+    psr_rich = probabilistic_sharpe(rich_returns)
 
-    r_summary, r_detail, r_exit = r_multiple_analysis(rich_dir)
+    trial_sharpes, long_trials = _trial_sharpes(comparison_arg, main_data, rich_data)
+    dsr_main = deflated_sharpe(main_returns, trial_sharpes)
+    dsr_rich = deflated_sharpe(rich_returns, trial_sharpes)
+    dsr_main_long = deflated_sharpe(main_returns, long_trials)
+    dsr_rich_long = deflated_sharpe(rich_returns, long_trials)
+    main_part = {
+        "bootstrap_trade": boot_trade_main,
+        "bootstrap_account": boot_acct_main,
+        "psr": psr_main,
+        "deflated_sharpe": dsr_main,
+        "deflated_sharpe_long_trials": dsr_main_long,
+    }
+    rich_part = {
+        "bootstrap_trade": boot_trade_rich,
+        "bootstrap_account": boot_acct_rich,
+        "psr": psr_rich,
+        "deflated_sharpe": dsr_rich,
+        "deflated_sharpe_long_trials": dsr_rich_long,
+    }
+    return main_part, rich_part
 
-    exposure_main, exposure_main_series = exposure_analysis(
-        main_data["equity_frame"], main_trades, main_data["benchmark"]
-    )
-    exposure_rich, exposure_rich_series = exposure_analysis(
-        rich_data["equity_frame"], rich_trades, None
-    )
-    risk_table, risk_corr, effective_bets = risk_contribution(main_trades, main_equity.index)
 
-    excess_summary, excess_by_strategy = excess_return_analysis(
-        main_trades, ohlcv_dir, main_data["benchmark"]
-    )
-    stress_table = stress_test(main_equity, main_data["benchmark"])
-    regime_table, trade_regime = regime_analysis(
-        main_equity, main_data["benchmark"], main_trades, ohlcv_dir, main_dir / "benchmark.csv"
-    )
+def _main_checks(
+    main_data: dict[str, Any], main_dir: Path, ohlcv_dir: Path, significance: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
+    """Run the main-dataset checks; returns the ``main`` payload section and the frames used for charts/CSV."""
+    trades = main_data["trades"]
+    equity = main_data["account_series"]["equity"]
+    benchmark = main_data["benchmark"]
 
-    execution_outcome, stop_table, allocation_table, exec_extra = execution_analysis(rich_dir)
-    health_transitions, health_summary = health_analysis(rich_dir, rich_equity)
-
-    cap_main_summary, cap_main_bucket = capacity_analysis(
+    alpha = alpha_beta(equity, benchmark)
+    stress, breakeven, cost_ratio = cost_stress(trades, equity, [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0])
+    funding = funding_sensitivity(trades, [0.0001, 0.0003, 0.0005, 0.001])
+    recon = reconcile_main(trades, main_data["trade_metrics"], main_data["account"], main_dir / "report.txt")
+    exposure, exposure_series = exposure_analysis(main_data["equity_frame"], trades, benchmark)
+    risk_table, risk_corr, effective_bets = risk_contribution(trades, equity.index)
+    excess_summary, excess_by_strategy = excess_return_analysis(trades, ohlcv_dir, benchmark)
+    stress_table = stress_test(equity, benchmark)
+    regime_table, trade_regime = regime_analysis(equity, benchmark, trades, ohlcv_dir, main_dir / "benchmark.csv")
+    cap_summary, cap_bucket = capacity_analysis(
         main_data["fills"], ohlcv_dir, main_data["account"].get("start_equity", 0.0), rich=False
     )
-    cap_rich_summary, cap_rich_bucket = capacity_analysis(
+
+    section = {
+        "account": main_data["account"],
+        "trade_metrics": main_data["trade_metrics"],
+        "fifo": main_data["fifo_diag"],
+        "fill_diag": main_data["fill_diag"],
+        **significance,
+        "alpha_beta": alpha,
+        "cost_stress": _records(stress),
+        "breakeven_cost_multiplier": breakeven,
+        "cost_ratio": cost_ratio,
+        "funding": _records(funding),
+        "reconciliation": _records(recon),
+        "exposure": exposure,
+        "risk_contribution": _records(risk_table),
+        "effective_bets": effective_bets,
+        "excess_return": excess_summary,
+        "excess_by_strategy": _records(excess_by_strategy),
+        "stress_test": _records(stress_table),
+        "regime": _records(regime_table),
+        "trade_regime": _records(trade_regime),
+        "capacity": cap_summary,
+        "capacity_bucket": _records(cap_bucket),
+    }
+    frames = {
+        "cost_stress": stress,
+        "funding": funding,
+        "reconciliation": recon,
+        "exposure": exposure_series,
+        "risk_contribution": risk_table,
+        "risk_correlation": risk_corr,
+        "excess_by_strategy": excess_by_strategy,
+        "stress_test": stress_table,
+        "regime": regime_table,
+        "capacity": cap_bucket,
+    }
+    return section, frames
+
+
+def _rich_checks(
+    rich_data: dict[str, Any], rich_dir: Path, ohlcv_dir: Path, significance: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
+    """Run the rich-dataset checks; returns the ``rich`` payload section and the frames used for charts/CSV."""
+    trades = rich_data["trades"]
+    equity = rich_data["account_series"]["equity"]
+
+    alpha = alpha_beta(equity, None)
+    stress, breakeven, cost_ratio = cost_stress(trades, equity, [1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 12.0])
+    funding = funding_sensitivity(trades, [0.0001, 0.0003, 0.0005, 0.001])
+    recon, event_match, position_match = reconcile_rich(
+        trades, rich_data["trade_metrics"], rich_data["fifo_diag"], rich_dir
+    )
+    r_summary, r_detail, r_exit = r_multiple_analysis(rich_dir)
+    exposure, exposure_series = exposure_analysis(rich_data["equity_frame"], trades, None)
+    cap_summary, cap_bucket = capacity_analysis(
         rich_data["fills"], ohlcv_dir, rich_data["account"].get("start_equity", 0.0), rich=True
     )
+
+    section = {
+        "account": rich_data["account"],
+        "trade_metrics": rich_data["trade_metrics"],
+        "fifo": rich_data["fifo_diag"],
+        **significance,
+        "alpha_beta": alpha,
+        "cost_stress": _records(stress),
+        "breakeven_cost_multiplier": breakeven,
+        "cost_ratio": cost_ratio,
+        "funding": _records(funding),
+        "reconciliation": _records(recon),
+        "event_match": _records(event_match),
+        "position_match": _records(position_match),
+        "r_multiple": r_summary,
+        "r_exit": _records(r_exit),
+        "exposure": exposure,
+        "capacity": cap_summary,
+        "capacity_bucket": _records(cap_bucket),
+    }
+    frames = {
+        "funding": funding,
+        "reconciliation": recon,
+        "r_detail": r_detail,
+        "r_exit": r_exit,
+        "exposure": exposure_series,
+        "capacity": cap_bucket,
+    }
+    return section, frames
+
+
+def _write_tables(
+    out_dir: Path,
+    main_section: dict[str, Any],
+    main_frames: dict[str, pd.DataFrame],
+    rich_frames: dict[str, pd.DataFrame],
+    health_transitions: pd.DataFrame,
+) -> None:
+    for name, frame in [
+        ("bootstrap_trade_main", pd.DataFrame([main_section["bootstrap_trade"]]).T.reset_index()),
+        ("bootstrap_account_main", pd.DataFrame([main_section["bootstrap_account"]]).T.reset_index()),
+        ("cost_stress_main", main_frames["cost_stress"]),
+        ("funding_main", main_frames["funding"]),
+        ("reconciliation_main", main_frames["reconciliation"]),
+        ("risk_contribution_main", main_frames["risk_contribution"]),
+        ("excess_by_strategy_main", main_frames["excess_by_strategy"]),
+        ("stress_test_main", main_frames["stress_test"]),
+        ("regime_main", main_frames["regime"]),
+        ("r_exit_rich", rich_frames["r_exit"]),
+        ("reconciliation_rich", rich_frames["reconciliation"]),
+        ("funding_rich", rich_frames["funding"]),
+        ("capacity_main", main_frames["capacity"]),
+        ("capacity_rich", rich_frames["capacity"]),
+    ]:
+        frame.to_csv(out_dir / f"{name}.csv", index=False, encoding="utf-8-sig")
+
+    rich_frames["r_detail"].to_csv(out_dir / "r_multiple_trades.csv", index=False, encoding="utf-8-sig")
+    main_frames["risk_correlation"].to_csv(out_dir / "risk_correlation_main.csv", encoding="utf-8-sig")
+    main_frames["exposure"].to_csv(out_dir / "exposure_main.csv", encoding="utf-8-sig")
+    rich_frames["exposure"].to_csv(out_dir / "exposure_rich.csv", encoding="utf-8-sig")
+    health_transitions.to_csv(out_dir / "health_transitions.csv", index=False, encoding="utf-8-sig")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    main_dir = Path(args.main_dir).resolve()
+    rich_dir = Path(args.rich_dir).resolve()
+    ohlcv_dir = Path(args.ohlcv_dir).resolve()
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    main_data = load_dataset(main_dir / "trades.csv", main_dir / "equity.csv", main_dir / "benchmark.csv")
+    rich_data = load_dataset(rich_dir / "trades.csv", rich_dir / "equity_engine.csv", None)
+    rich_equity = rich_data["account_series"]["equity"]
+
+    significance_main, significance_rich = _significance_checks(main_data, rich_data, args.comparison)
+    main_section, main_frames = _main_checks(main_data, main_dir, ohlcv_dir, significance_main)
+    rich_section, rich_frames = _rich_checks(rich_data, rich_dir, ohlcv_dir, significance_rich)
+    execution_outcome, stop_table, allocation_table, exec_extra = execution_analysis(rich_dir)
+    health_transitions, health_summary = health_analysis(rich_dir, rich_equity)
 
     charts = make_charts(
         out_dir,
         main_data=main_data,
-        boot_trade=boot_trade_main,
-        boot_account=boot_acct_main,
-        alpha=alpha_main,
-        stress=stress_main,
-        breakeven=breakeven_main,
-        r_detail=r_detail,
-        r_exit=r_exit,
-        exposure_series=exposure_main_series,
-        risk_table=risk_table,
-        risk_corr=risk_corr,
-        excess_by_strategy=excess_by_strategy,
-        stress_table=stress_table,
+        boot_trade=main_section["bootstrap_trade"],
+        boot_account=main_section["bootstrap_account"],
+        alpha=main_section["alpha_beta"],
+        stress=main_frames["cost_stress"],
+        breakeven=main_section["breakeven_cost_multiplier"],
+        r_detail=rich_frames["r_detail"],
+        r_exit=rich_frames["r_exit"],
+        exposure_series=main_frames["exposure"],
+        risk_table=main_frames["risk_contribution"],
+        risk_corr=main_frames["risk_correlation"],
+        excess_by_strategy=main_frames["excess_by_strategy"],
+        stress_table=main_frames["stress_test"],
         execution_outcome=execution_outcome,
         stop_table=stop_table,
         health_transitions=health_transitions,
         rich_equity=rich_equity,
-        cap_main_bucket=cap_main_bucket,
-        cap_rich_bucket=cap_rich_bucket,
+        cap_main_bucket=main_frames["capacity"],
+        cap_rich_bucket=rich_frames["capacity"],
     )
 
     payload = {
-        "main": {
-            "account": main_data["account"],
-            "trade_metrics": main_data["trade_metrics"],
-            "fifo": main_data["fifo_diag"],
-            "fill_diag": main_data["fill_diag"],
-            "bootstrap_trade": boot_trade_main,
-            "bootstrap_account": boot_acct_main,
-            "psr": psr_main,
-            "deflated_sharpe": dsr_main,
-            "deflated_sharpe_long_trials": dsr_main_long,
-            "alpha_beta": alpha_main,
-            "cost_stress": _records(stress_main),
-            "breakeven_cost_multiplier": breakeven_main,
-            "cost_ratio": cost_ratio_main,
-            "funding": _records(funding_main),
-            "reconciliation": _records(recon_main),
-            "exposure": exposure_main,
-            "risk_contribution": _records(risk_table),
-            "effective_bets": effective_bets,
-            "excess_return": excess_summary,
-            "excess_by_strategy": _records(excess_by_strategy),
-            "stress_test": _records(stress_table),
-            "regime": _records(regime_table),
-            "trade_regime": _records(trade_regime),
-            "capacity": cap_main_summary,
-            "capacity_bucket": _records(cap_main_bucket),
-        },
-        "rich": {
-            "account": rich_data["account"],
-            "trade_metrics": rich_data["trade_metrics"],
-            "fifo": rich_data["fifo_diag"],
-            "bootstrap_trade": boot_trade_rich,
-            "bootstrap_account": boot_acct_rich,
-            "psr": psr_rich,
-            "deflated_sharpe": dsr_rich,
-            "deflated_sharpe_long_trials": dsr_rich_long,
-            "alpha_beta": alpha_rich,
-            "cost_stress": _records(stress_rich),
-            "breakeven_cost_multiplier": breakeven_rich,
-            "cost_ratio": cost_ratio_rich,
-            "funding": _records(funding_rich),
-            "reconciliation": _records(recon_rich),
-            "event_match": _records(event_match),
-            "position_match": _records(position_match),
-            "r_multiple": r_summary,
-            "r_exit": _records(r_exit),
-            "exposure": exposure_rich,
-            "capacity": cap_rich_summary,
-            "capacity_bucket": _records(cap_rich_bucket),
-        },
+        "main": main_section,
+        "rich": rich_section,
         "execution": {
             "outcomes": _records(execution_outcome),
             "stops": _records(stop_table),
@@ -1509,37 +1627,17 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "deep_metrics.json").write_text(
         json.dumps(_json_safe(payload), ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    for name, frame in [
-        ("bootstrap_trade_main", pd.DataFrame([boot_trade_main]).T.reset_index()),
-        ("bootstrap_account_main", pd.DataFrame([boot_acct_main]).T.reset_index()),
-        ("cost_stress_main", stress_main),
-        ("funding_main", funding_main),
-        ("reconciliation_main", recon_main),
-        ("risk_contribution_main", risk_table),
-        ("excess_by_strategy_main", excess_by_strategy),
-        ("stress_test_main", stress_table),
-        ("regime_main", regime_table),
-        ("r_exit_rich", r_exit),
-        ("reconciliation_rich", recon_rich),
-        ("funding_rich", funding_rich),
-        ("capacity_main", cap_main_bucket),
-        ("capacity_rich", cap_rich_bucket),
-    ]:
-        frame.to_csv(out_dir / f"{name}.csv", index=False, encoding="utf-8-sig")
-
-    r_detail.to_csv(out_dir / "r_multiple_trades.csv", index=False, encoding="utf-8-sig")
-    risk_corr.to_csv(out_dir / "risk_correlation_main.csv", encoding="utf-8-sig")
-    exposure_main_series.to_csv(out_dir / "exposure_main.csv", encoding="utf-8-sig")
-    exposure_rich_series.to_csv(out_dir / "exposure_rich.csv", encoding="utf-8-sig")
-    health_transitions.to_csv(out_dir / "health_transitions.csv", index=False, encoding="utf-8-sig")
+    _write_tables(out_dir, main_section, main_frames, rich_frames, health_transitions)
 
     print(f"[ok] main: PF={main_data['trade_metrics']['profit_factor']:.3f} "
-          f"Sharpe={main_data['account']['sharpe']:.3f} breakeven={breakeven_main:.2f}x")
+          f"Sharpe={main_data['account']['sharpe']:.3f} breakeven={main_section['breakeven_cost_multiplier']:.2f}x")
     print(f"[ok] rich: PF={rich_data['trade_metrics']['profit_factor']:.3f} "
-          f"Sharpe={rich_data['account']['sharpe']:.3f} breakeven={breakeven_rich:.2f}x")
-    print(f"[ok] main PSR={psr_main.get('psr')} DSR={dsr_main.get('deflated_sharpe_probability')}")
-    print(f"[ok] alpha/beta={alpha_main.get('alpha_annualized')}/{alpha_main.get('beta')}")
-    print(f"[ok] main excess={excess_summary.get('avg_excess')} coverage={excess_summary.get('coverage_ratio')}")
+          f"Sharpe={rich_data['account']['sharpe']:.3f} breakeven={rich_section['breakeven_cost_multiplier']:.2f}x")
+    print(f"[ok] main PSR={main_section['psr'].get('psr')} "
+          f"DSR={main_section['deflated_sharpe'].get('deflated_sharpe_probability')}")
+    print(f"[ok] alpha/beta={main_section['alpha_beta'].get('alpha_annualized')}/{main_section['alpha_beta'].get('beta')}")
+    print(f"[ok] main excess={main_section['excess_return'].get('avg_excess')} "
+          f"coverage={main_section['excess_return'].get('coverage_ratio')}")
     print(f"[ok] output={out_dir}")
     return 0
 
