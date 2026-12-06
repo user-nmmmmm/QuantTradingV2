@@ -88,123 +88,123 @@
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/bootstrap_account_main.csv",
-      "size_bytes": 565,
+      "size_bytes": 556,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "909a60078c90b8d073400fc003bd8e4541bcbec4c95942c85928ad7fbdac1113"
+      "sha256": "484b25393dab4ee8b7ca86b45d25e9650a5704f0b8b7ff30832cc800686dba98"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/bootstrap_trade_main.csv",
-      "size_bytes": 660,
+      "size_bytes": 653,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "160900891c5e3d13e6247eaee64448738e1ead1a1cf3377ab3422668cb93941d"
+      "sha256": "cf206b18e83b813ba30270d1746f78779b8355b497b301e9a4475e0d0463d3a0"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/capacity_main.csv",
-      "size_bytes": 355,
+      "size_bytes": 349,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "dc28797ba82c2248c706072c936ce61f12e03e031965602c64371d0d46217a70"
+      "sha256": "aa8cca560a5d72a9ebaa95f7bca2d88f0971290e4378a00dd17634a9ca3a22fc"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/capacity_rich.csv",
-      "size_bytes": 455,
+      "size_bytes": 449,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "45729e456ca725a71ab920b4547b8de5cf002b418fbcb8aaba862f4b20daae91"
+      "sha256": "25efd4553db6021218bbd07d1c451a98ccaa221009da41781e49679362c0ef6f"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/cost_stress_main.csv",
-      "size_bytes": 1063,
+      "size_bytes": 1054,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "9aa6bd4e6283b8b4eb47ddc98c13381290d0e8009eef86261566f6b4c64118ea"
+      "sha256": "2ac62bfd6e4245cc66fbddf88ef3f54455bedc5d02c3f119a64a7c0c7693facc"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/deep_metrics.json",
-      "size_bytes": 53122,
+      "size_bytes": 51485,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "51e6f4420481a2a9aa53645e90b97e94d502d8d8eb68527c58ef9cf412ff34f8"
+      "sha256": "5fca6e7def5f9762cf4036531e3c18c534958694302d59f41f74e72f7899d651"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/excess_by_strategy_main.csv",
-      "size_bytes": 587,
+      "size_bytes": 582,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "9d1ac58a8eca57aed5e6f58d85a3cc2f51ea2f534f2eca74d09fcd39d2d59e41"
+      "sha256": "4d9f2cfeb7ac0107c90cfe2e10934f44b01bd3117f2e0c147dd45835d0974840"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/exposure_main.csv",
-      "size_bytes": 119630,
+      "size_bytes": 116358,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "1893ca83e04e06b2f096687cd3c09472be9ae1dd61b3bc01a40996a007f3aeae"
+      "sha256": "4111d7f9cb2697cc970068d402336995a187f2a85a5ec36f4f490f4d970e690b"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/exposure_rich.csv",
-      "size_bytes": 117916,
+      "size_bytes": 114675,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "30dd62d7aec748bc47d1513b375da6f9820db406f97c9e338a7b438f1ea80221"
+      "sha256": "88d1665017e6437b12c9caf70dfda1854df4327c26a55e1813bd0d04891d1311"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/funding_main.csv",
-      "size_bytes": 571,
+      "size_bytes": 566,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "7e616908d0e65d3932e3e520a2e68884715f13b116472273a7adc3308fa60030"
+      "sha256": "005bf4a8c8b007ae77d824f4affd82ab8855089b9564cee1cd8912d7de1c2273"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/funding_rich.csv",
-      "size_bytes": 573,
+      "size_bytes": 568,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "f9922ecbb3b3a5e74d5b1be79ce062ff2499fb2f245f00910946596deea162ba"
+      "sha256": "d997fe11566318cbbffb1fa2d91724e76beedeb0db891183cec17fc4eeecd665"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/health_transitions.csv",
-      "size_bytes": 2335,
+      "size_bytes": 2315,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "329885712543ff5821221a2bc80350f4de655bf33dfe73efd06e9b3555e88493"
+      "sha256": "5db4903f3e2ce56d966b4a1ed7515917c1dd30e694f3930b3cd0da7166c228fc"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/r_exit_rich.csv",
-      "size_bytes": 1070,
+      "size_bytes": 1064,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "48d6b51ce502e83f7bb33944050f0034aacc4c71f27414aebb9035e93a4352ed"
+      "sha256": "df84bce42242f23792d86237c0e0d07cd3689e3a444dc3a6ee88466594bfc786"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/r_multiple_trades.csv",
-      "size_bytes": 63512,
+      "size_bytes": 63350,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "c08ae781426b45a575d4c8ce9fb904a82b8c70a83fba2b3d7937bde2dad21873"
+      "sha256": "818ec089f2d80c64bcb866190300a6871ff5b05ffd0d4d0a285458a4f60661da"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/reconciliation_main.csv",
-      "size_bytes": 578,
+      "size_bytes": 568,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "996f59a9e740cf9ad21cd17e40c99a314b9392cd4fe5d6f9fc5316bc545d74dd"
+      "sha256": "8e08c6c6f70b1ead4022d685ea03d0fb2b89973e149359b7fb65393469ae51ef"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/reconciliation_rich.csv",
-      "size_bytes": 343,
+      "size_bytes": 336,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "b2388a5e07d503b9fa3a010ddaff29157a6ed64c1fbd250efb94ae842ed6c210"
+      "sha256": "16039f85db72d863778a00fd8c957915d21af11b1311c0ed9f8363fe721f1a74"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/regime_main.csv",
-      "size_bytes": 711,
+      "size_bytes": 706,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "7dbf742f11458ae5da8f07a52ab2ec5f7572f37fde5b58c52c14b7b6432e24f5"
+      "sha256": "1fccc65f2b6232113698e1248543d8ef2f08baf03eb2a2877985e5437cbed4f4"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/risk_contribution_main.csv",
-      "size_bytes": 979,
+      "size_bytes": 968,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "8992a8e7b58548077ac3091cc5afd6461dc571c75a3bfc27e1e0047bd102d090"
+      "sha256": "5e328d4207c368c009f6ec7bd8564915b01253ed27043cfee27f9aa14d509170"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/risk_correlation_main.csv",
-      "size_bytes": 2257,
+      "size_bytes": 2246,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "69e4b4752a2d9c94e1340cec6fca476aaa9f85289a10e039cc343fecdbd0ac32"
+      "sha256": "178fc036cac3a00113d2c1f06e49a0cc51351419b3a556e0c0d46b6bb99b9a70"
     },
     {
       "path": "reports/trade_history_analysis/deep_dive/stress_test_main.csv",
-      "size_bytes": 797,
+      "size_bytes": 790,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "804e0d83ab7d5bfbff9e1c5a2a540137e755932b86ee114322ec5ced5df40f9a"
+      "sha256": "87deb4b20c0d2c8455ad2f8735f11ff2974baa88a513494481dff363ffa50f8a"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/01_equity_and_drawdown.png",
@@ -256,75 +256,75 @@
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/drawdown_episodes.csv",
-      "size_bytes": 1096,
+      "size_bytes": 1087,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "31a350e726aebaaa8c4e3ff8e1c23e1ec0783d748a11088d9e70bd7a56df0425"
+      "sha256": "c43f102f3bb7b62d29884992e1e337adb80c9d73d1215e776d4050af02347548"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/exit_summary.csv",
-      "size_bytes": 1683,
+      "size_bytes": 1676,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "2618db64ef154cb75f4ef835cb0a1eca9de51d582579d8a022cc04f0112b20a0"
+      "sha256": "c8e9d5819d06bf385aa4371f28fa4c578bc44a94453c50347c920d3695fb3e6a"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/fills_clean.csv",
-      "size_bytes": 97483,
+      "size_bytes": 97158,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "1e940a451dccea99bccbfb20f4d49c1473c50a63677b0b4989449b30a8436ec3"
+      "sha256": "7bb43b19935acb3a5576d215a9d43aa633f846e907f34b78847555d5f64ee690"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/holding_summary.csv",
-      "size_bytes": 1617,
+      "size_bytes": 1610,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "a980f97cc668646257daee88142a7690abb27b378c53bd7487fe6d6dd0ce5dce"
+      "sha256": "b038dfa1c8fac20dc0ab2316366b7d122231f98e5c9cfdd2a23ed72e943c7b3f"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/metrics.json",
-      "size_bytes": 124408,
+      "size_bytes": 121111,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "ffe91942af0f1cd485f936a60989fb6fa9933c72ed508ecfc0d0e4fbda1b1847"
+      "sha256": "0da441f44091958bf8561325acc5e3f755b50f1c04cbce7d344831a746d82b98"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/monthly_returns.csv",
-      "size_bytes": 2021,
+      "size_bytes": 1914,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "74e664d11f7fac7ddf93537b71bb012382a110d3cd75be1970dfd0d0433d277c"
+      "sha256": "56e16c66628cc3986e07164f3253dd5d7e79e0bdf500c0354327aa51c34a1e6b"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/report.md",
-      "size_bytes": 26278,
+      "size_bytes": 25798,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "f6b5ce30de0b58d063efe3548b9a1b485b2ae48d9dc13a815be8700d522efa75"
+      "sha256": "ef94a5df20e0ca23f632c4c45459e4611e3ce77cfa23dae032b418b0a8f93153"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/session_cost_summary.csv",
-      "size_bytes": 21968,
+      "size_bytes": 21889,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "5b59989144a3cc9d5f052ab8a828a7d15b9f751ccd4075d8c0250ebeb249f9f4"
+      "sha256": "3fcc342b0d0c3683ebdc2eada4290d9cbd66f07e0a14ff7c46396fe4c2a3700c"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/strategy_summary.csv",
-      "size_bytes": 455,
+      "size_bytes": 453,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "953b48eb76a7073ac5dede1252aca14b24f95370ab6087155a11fc473f8faa3d"
+      "sha256": "022f67ef35c2fd7da36b4f33dfe6dec7e1581106fc088aa17c808fce28c4df72"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/symbol_summary.csv",
-      "size_bytes": 10686,
+      "size_bytes": 10637,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "445eebc80d2b727f4d6c6dc575f8f4fa67cad478cce4b12e4f3f30778d896742"
+      "sha256": "c6d95af3a7c07a4605dd84e54bf1d4d419ac0dcc44ad1fdc39fc0061a9e826c5"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/trades_fifo.csv",
-      "size_bytes": 88097,
+      "size_bytes": 87933,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "9b9a69743727890d381a440060a3591a3ec4b6fc6cca215ca74e4d3f3a15a0f6"
+      "sha256": "26a4bc21297ec6e263592df758cd9b96f9ede2c3e001ee5d59aee8543fbc04bc"
     },
     {
       "path": "reports/trade_history_analysis/exec_cost_60syms/yearly_summary.csv",
-      "size_bytes": 196,
+      "size_bytes": 185,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "e578f92db33f64c189d5c961797e0bb5fc760d2b1eab1700aad54cfb410ea8a7"
+      "sha256": "68f2081385b01ae5218d4e9ca633f89849458cde4f476aa7e3c541c5a707c3c0"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/01_equity_and_drawdown.png",
@@ -382,81 +382,81 @@
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/comparison/runs_comparison.csv",
-      "size_bytes": 1571,
+      "size_bytes": 1565,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "0e2c7ab74ca0c4e01a49a22d2fafac826ea9b800944ee242db29b4fb32601110"
+      "sha256": "6766fd55109ca2c26cebe6f94e85a17af26e30cf72c2d9c955d24fafa7f160d5"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/drawdown_episodes.csv",
-      "size_bytes": 1101,
+      "size_bytes": 1092,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "944ecd5e659641248db458cfca4476a60002da8cab79549be5d6bc235e242e7f"
+      "sha256": "93ea3e9102d7d2a9df6a27656944754d20a3df265990db760102ac50785a23bb"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/exit_summary.csv",
-      "size_bytes": 1337,
+      "size_bytes": 1331,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "2f71dd383693e9ac83e59b10d635332ce7eb2ea0519f8ec204b6c0a09b03f9a8"
+      "sha256": "52cfcde180431f6e74969ec0f51af4474b024e8404ffbefeb12c622d7a49c6b5"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/fills_clean.csv",
-      "size_bytes": 128118,
+      "size_bytes": 127639,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "69327aed0d8054cb3124d092fbd7fedeeaa187944e8669d70d49d28153093dce"
+      "sha256": "91eb0e976620d062dbcde62e42f4d88ee14459ce525350a11bd8e37eb3fed51b"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/holding_summary.csv",
-      "size_bytes": 1608,
+      "size_bytes": 1601,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "7a0cbc269334c67b049ccb122c8ada45373b938761ec9717b6b8a0c8127a7d81"
+      "sha256": "34a716c2dcf6729718dec4321f6ab483c35241ea21849b80d45db53c7b43484c"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/metrics.json",
-      "size_bytes": 68802,
+      "size_bytes": 66866,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "f93e34d6cef2ac65c3f475c68c824937749d958c62a7a5c563267d462eea6354"
+      "sha256": "391374aad508f8f72f88e836b99290c9d41406afcfcb8b46c270a85d7e9e7adc"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/monthly_returns.csv",
-      "size_bytes": 2713,
+      "size_bytes": 2605,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "87dab083732ff4f77f88666adf6c0ec2535c664ef99b7916c527add7d40e782f"
+      "sha256": "263a93feaa426f64e83377ec79c8fc76b7d09ef056d65f33cbffa33bc63d16b8"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/report.md",
-      "size_bytes": 26210,
+      "size_bytes": 25758,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "0c22077b99720136c388b51d47cab6bd8e0566200c56e7b81612dcd29bf4a53c"
+      "sha256": "e926dac87557dd3bf3fd3eadaefc8a47746612bb770a4da24aea4ff5615ad1d3"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/session_cost_summary.csv",
-      "size_bytes": 7584,
+      "size_bytes": 7536,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "f48c9ddb3e657303d4e8661c26cc7be052fb40bf8a3a2f07ae47c3808aff5485"
+      "sha256": "1585990cbc8ab206f925d77ebd3dd2a3e87d348acc05faf5c45f65dd3b66935f"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/strategy_summary.csv",
-      "size_bytes": 1269,
+      "size_bytes": 1264,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "5a70dfcca363e42561414e6385b014b3a8b3778eae375dbd7deb52c32096b036"
+      "sha256": "eab423200ef399d900a5ff0c39de5f9f4cd4736e570a41fb982e7f4070886df5"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/symbol_summary.csv",
-      "size_bytes": 2644,
+      "size_bytes": 2633,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "fec62822a71cf55efc4aa1728374d15b687dd567c19d4b35996549b4d579a2da"
+      "sha256": "91cb52d0940ade5bf612de71da20efb7a7d83fd6bdc19d61956c658bcab43b9f"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/trades_fifo.csv",
-      "size_bytes": 160299,
+      "size_bytes": 159992,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "c8a760aae745b34a54535601f075b283a1e3475556302034aabfe64123efd9e3"
+      "sha256": "d0203ae15a9f8012d429c8a4c35798be321f372a67c9864f2beee0ad4631514a"
     },
     {
       "path": "reports/trade_history_analysis/main_10syms/yearly_summary.csv",
-      "size_bytes": 282,
+      "size_bytes": 271,
       "purpose": "Trade history analysis deliverable (generated 2026-12-06)",
-      "sha256": "e1995b8ff53e084f48a045bf23b53c77ce417f13758744e04593616bbec557cd"
+      "sha256": "ebf2813bb9e10a2d5184156ffecce7470df5d90e9a7d05f1042efdb1e9ad6e90"
     },
     {
       "path": "reports/trade_history_analysis/README.md",
