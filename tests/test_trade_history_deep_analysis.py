@@ -46,3 +46,27 @@ def test_bootstrap_trade_ci_is_deterministic_and_bounded():
     assert result["n_trades"] == 8
     assert 0.0 <= result["win_rate"]["p05"] <= result["win_rate"]["p95"] <= 1.0
     assert result["profit_factor"]["p05"] <= result["profit_factor"]["p95"]
+
+
+def test_account_bootstrap_drawdown_counts_the_first_step_from_the_start():
+    from analysis.trade_history_deep_analysis import block_bootstrap_account
+
+    equity = pd.Series(100.0 * 0.99 ** np.arange(41))  # every daily return is -1%
+    result = block_bootstrap_account(equity, block=20, n_boot=10)
+
+    assert abs(result["max_drawdown"]["p50"] - (0.99 ** 40 - 1.0)) < 1e-12
+
+
+def test_concurrent_positions_count_a_fifo_split_position_once():
+    from analysis.trade_history_deep_analysis import _concurrent_positions
+
+    days = pd.date_range("2024-01-01", periods=5, freq="D")
+    fragments = pd.DataFrame({
+        "symbol": ["BTC-USDT"] * 3, "direction": ["long"] * 3, "is_dust": [False] * 3,
+        "entry_date": [days[0]] * 3, "exit_date": [days[2], days[3], days[4]],
+        "entry_notional": [100.0, 100.0, 100.0],
+    })
+    count, notional = _concurrent_positions(fragments, days)
+
+    assert count.tolist() == [1, 1, 1, 1, 1]
+    assert notional.tolist() == [300.0, 300.0, 300.0, 200.0, 100.0]

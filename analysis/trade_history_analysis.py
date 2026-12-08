@@ -58,7 +58,12 @@ def _safe_float(value: Any) -> float | None:
 
 
 def _normalize_symbol(value: Any) -> str:
+    """Blank or missing symbols become ``""`` so that ``_validate_fills`` rejects them."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return ""
     text = str(value).strip().upper()
+    if text in {"NAN", "NONE", "NULL", "<NA>"}:
+        return ""
     return text.replace("/", "-")
 
 

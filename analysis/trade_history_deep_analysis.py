@@ -194,13 +194,15 @@ def block_bootstrap_account(
     for i in range(n_boot):
         idx = (starts[i, :, None] + offsets[None, :]).ravel()[:n]
         paths[i] = np.cumprod(1.0 + returns[idx])
+    # Drawdowns are measured from the starting equity 1.0, as the point estimate's curve starts there.
+    with_start = np.concatenate([np.ones((n_boot, 1)), paths], axis=1)
     terminal = paths[:, -1] - 1.0
     cagr = (1.0 + terminal) ** (PERIODS_PER_YEAR / n) - 1.0
     sampled_mean = np.array([returns[(starts[i, :, None] + offsets[None, :]).ravel()[:n]].mean() for i in range(min(n_boot, 500))])
     sampled_std = np.array([returns[(starts[i, :, None] + offsets[None, :]).ravel()[:n]].std(ddof=1) for i in range(min(n_boot, 500))])
     sharpe_small = sampled_mean / sampled_std * math.sqrt(PERIODS_PER_YEAR)
-    running_max = np.maximum.accumulate(paths, axis=1)
-    drawdowns = paths / running_max - 1.0
+    running_max = np.maximum.accumulate(with_start, axis=1)
+    drawdowns = with_start / running_max - 1.0
     mdd = drawdowns.min(axis=1)
     calmar = np.where(mdd < 0, cagr / np.abs(mdd), np.nan)
     out = {
@@ -643,13 +645,21 @@ def r_multiple_analysis(rich_dir: Path) -> tuple[dict[str, Any], pd.DataFrame, p
 
 
 def _concurrent_positions(trades: pd.DataFrame, index: pd.DatetimeIndex) -> tuple[pd.Series, pd.Series]:
-    count = pd.Series(0, index=index, dtype=int)
+    """Distinct symbols held on each day, and the entry notional held.
+
+    FIFO splits one position into a row per (entry lot, closing fill); counting rows would count
+    one position several times, so the count is the number of distinct (symbol, direction) pairs. Notional stays a
+    sum because each row carries only its own matched quantity.
+    """
+    held: dict[pd.Timestamp, set[tuple[str, str]]] = {day: set() for day in index}
     notional = pd.Series(0.0, index=index)
     for trade in trades.loc[~trades["is_dust"]].itertuples(index=False):
         days = pd.date_range(trade.entry_date, trade.exit_date, freq="D").intersection(index)
         if len(days):
-            count.loc[days] += 1
+            for day in days:
+                held[day].add((str(trade.symbol), str(getattr(trade, "direction", ""))))
             notional.loc[days] += float(trade.entry_notional)
+    count = pd.Series([len(held[day]) for day in index], index=index, dtype=int)
     return count, notional
 
 
