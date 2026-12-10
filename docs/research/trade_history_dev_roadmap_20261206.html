@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>交易历史建模与策略研发 Dev Roadmap</title>
+<style>
+  :root { --fg:#1f2933; --muted:#5f6b7a; --accent:#1f6feb; --border:#d8dee4; --bg:#fff; --soft:#f6f8fa; }
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--fg); background:var(--bg); font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; line-height:1.72; font-size:15px; }
+  .layout { display:grid; grid-template-columns:270px minmax(0,1fr); max-width:1360px; margin:0 auto; }
+  nav.toc { position:sticky; top:0; align-self:start; max-height:100vh; overflow:auto; padding:28px 18px 28px 24px; border-right:1px solid var(--border); font-size:13px; color:var(--muted); }
+  nav.toc strong { display:block; margin-bottom:8px; color:var(--fg); font-size:14px; }
+  nav.toc ul { list-style:none; padding-left:0; margin:0; }
+  nav.toc ul ul { padding-left:14px; }
+  nav.toc li { margin:5px 0; }
+  nav.toc a { color:var(--muted); text-decoration:none; }
+  nav.toc a:hover { color:var(--accent); }
+  main { padding:36px 52px 90px; min-width:0; }
+  h1 { font-size:30px; line-height:1.25; margin:0 0 8px; letter-spacing:-0.02em; }
+  h2 { font-size:22px; margin:44px 0 12px; padding-top:10px; border-top:1px solid var(--border); }
+  h3 { font-size:17px; margin:28px 0 8px; }
+  p { margin:10px 0; }
+  blockquote { margin:16px 0; padding:10px 14px; color:var(--muted); background:var(--soft); border-left:4px solid var(--accent); border-radius:4px; }
+  table { border-collapse:collapse; width:100%; margin:14px 0 22px; font-size:13.5px; }
+  th, td { border:1px solid var(--border); padding:7px 9px; text-align:left; vertical-align:top; }
+  th { background:var(--soft); font-weight:600; }
+  tr:nth-child(even) td { background:#fbfcfd; }
+  code { background:var(--soft); padding:1px 5px; border-radius:4px; font-size:0.92em; }
+  pre { background:#0d1117; color:#e6edf3; padding:14px 16px; border-radius:8px; overflow:auto; }
+  pre code { background:transparent; padding:0; color:inherit; }
+  hr { border:0; border-top:1px solid var(--border); margin:30px 0; }
+  ul, ol { padding-left:24px; }
+  li { margin:5px 0; }
+  a { color:var(--accent); }
+  input[type="checkbox"] { margin-right:6px; }
+  @media (max-width:980px) { .layout{display:block;} nav.toc{position:static;max-height:none;border-right:0;border-bottom:1px solid var(--border);} main{padding:24px 18px 60px;} }
+  @media print { nav.toc{display:none;} .layout{display:block;max-width:none;} main{padding:0;} h2{page-break-after:avoid;} table{page-break-inside:avoid;} body{font-size:10.5pt;} }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="toc"><strong>目录</strong><div class="toc">
+<ul>
+<li><a href="#0">0. 一句话目标</a></li>
+<li><a href="#1-roadmap">1. 为什么需要这份 Roadmap：从复盘发现到研发任务</a></li>
+<li><a href="#2">2. 路线图总览</a></li>
+<li><a href="#3">3. 详细任务</a><ul>
+<li><a href="#phase-0-12">Phase 0：数据与对账基线（第 1–2 周）</a></li>
+<li><a href="#phase-1-35">Phase 1：执行与成本真实性（第 3–5 周）</a></li>
+<li><a href="#phase-2-58">Phase 2：策略与风险（第 5–8 周）</a></li>
+<li><a href="#phase-3-812">Phase 3：鲁棒性与验证（第 8–12 周）</a></li>
+<li><a href="#phase-4-1216">Phase 4：生产化与监控（第 12–16 周）</a></li>
+</ul>
+</li>
+<li><a href="#4">4. 跨阶段工程纪律</a><ul>
+<li><a href="#41">4.1 数据纪律</a></li>
+<li><a href="#42">4.2 研究纪律</a></li>
+<li><a href="#43">4.3 风险纪律</a></li>
+<li><a href="#44">4.4 工程纪律</a></li>
+</ul>
+</li>
+<li><a href="#5-go-no-go">5. 决策门（Go / No-Go）</a></li>
+<li><a href="#6">6. 度量与验收指标</a></li>
+<li><a href="#7">7. 关键路径与排期假设</a></li>
+<li><a href="#8">8. 风险与缓解</a></li>
+<li><a href="#9-next-10-actions">9. 立即可执行的下一步（Next 10 Actions）</a></li>
+<li><a href="#10-definition-of-done">10. 定义完成（Definition of Done）</a></li>
+</ul>
+</div>
+</nav>
+<main>
+<h1 id="dev-roadmap">交易历史建模与策略研发 Dev Roadmap</h1>
+<blockquote>
+<p>日期：2026-12-06<br />
+依据：<code>docs/research/trade_history_log_analysis_20261201.md</code>（最终合并版报告）<br />
+目标：把“回测日志复盘”升级为“统计可信、成本真实、容量可控、可监控、可实盘”的策略研发流水线。</p>
+</blockquote>
+<hr />
+<h2 id="0">0. 一句话目标</h2>
+<p>从“能算出收益与回撤”，升级为：</p>
+<blockquote>
+<p><strong>每一笔交易都能对账，每一个结论都有置信区间，每一份成本都含滑点/手续费/资金费，每一个策略都经过样本外、容量与压力测试，每一个实盘信号都有监控与熔断。</strong></p>
+</blockquote>
+<hr />
+<h2 id="1-roadmap">1. 为什么需要这份 Roadmap：从复盘发现到研发任务</h2>
+<table>
+<thead>
+<tr>
+<th>复盘发现</th>
+<th>直接影响</th>
+<th>对应研发任务</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>主分析 PF 1.155 的 90% bootstrap 区间 <strong>0.845–1.591</strong>，5% 分位低于 1</td>
+<td>正优势不显著，不能直接加仓/实盘</td>
+<td>统计显著性门禁、walk-forward、DSR/PSR</td>
+</tr>
+<tr>
+<td>单笔净收益均值区间 <strong>-5.51%～-1.54%</strong>，全为负</td>
+<td>总利润依赖少数右尾大赢家</td>
+<td>尾部依赖分析、R 倍数、稳健性测试</td>
+</tr>
+<tr>
+<td>StateSwitch <strong>+711,725</strong>，hard_stop <strong>-613,971</strong></td>
+<td>止损/退出规则是最大亏损源</td>
+<td>hard_stop 逐笔审计、退出规则 A/B</td>
+</tr>
+<tr>
+<td>年化 alpha <strong>+2.33%</strong>（t=0.61），beta <strong>0.003</strong></td>
+<td>没有显著 alpha，不能把收益归因于策略能力</td>
+<td>基准回归、因子归因、alpha 门禁</td>
+</tr>
+<tr>
+<td>在场时间 <strong>13.63%</strong>，平均投入 <strong>2.81%</strong>，最大 gross exposure <strong>149%</strong></td>
+<td>资金利用率低，个别时点杠杆/重叠</td>
+<td>风险预算、暴露上限、并发仓位控制</td>
+</tr>
+<tr>
+<td>成本 breakeven <strong>3.82x</strong>，但 0.03%/day 资金费吃掉 <strong>30.2%</strong> 净利润</td>
+<td>资金费是一阶风险，不是小数</td>
+<td>funding/borrow 账本、成本压力测试</td>
+</tr>
+<tr>
+<td>1% ADV 容量约 <strong>3.24x</strong> 当前 $1M AUM（约 $3.2M）</td>
+<td>策略容量有限，不能无限放大</td>
+<td>容量模型、participation 上限、AUM 门禁</td>
+</tr>
+<tr>
+<td>止损成交滑点 <strong>78.43 bps</strong>，约为普通成交 42.68 bps 的 1.8 倍</td>
+<td>止损“保险费”很贵</td>
+<td>独立 stop slippage 模型、止损执行优化</td>
+</tr>
+<tr>
+<td>分配决策 <strong>48.49%</strong> 被拒</td>
+<td>信号漏斗损失近一半</td>
+<td>order lifecycle、拒绝原因归因</td>
+</tr>
+<tr>
+<td>rich 2019-11 后仅 <strong>5.36%</strong> 天数 active，2022 后权益走平</td>
+<td>health gating 主导了收益路径</td>
+<td>health gating counterfactual、事件研究</td>
+</tr>
+<tr>
+<td>日志只有日粒度、主日志固定 5 bps、未计 funding</td>
+<td>无法评估真实 session/冲击/资金费</td>
+<td>数据层升级、quote/mid、funding 数据</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="2">2. 路线图总览</h2>
+<table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>时间</th>
+<th>核心目标</th>
+<th>关键交付</th>
+<th>决策门</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Phase 0：数据与对账基线</strong></td>
+<td>第 1–2 周</td>
+<td>让数据可信、可复现、可对账</td>
+<td>数据契约、对账 harness、funding/borrow 账本、自动化报告</td>
+<td>Gate 0：数据完整性</td>
+</tr>
+<tr>
+<td><strong>Phase 1：执行与成本真实性</strong></td>
+<td>第 3–5 周</td>
+<td>让滑点/止损/容量接近真实</td>
+<td>小时级时间、quote/mid、stop 模型、容量曲线</td>
+<td>Gate 1：成本可解释</td>
+</tr>
+<tr>
+<td><strong>Phase 2：策略与风险</strong></td>
+<td>第 5–8 周</td>
+<td>修止损、控暴露、优化退出</td>
+<td>hard_stop 审计、退出 A/B、风险预算、health counterfactual</td>
+<td>Gate 2：策略稳健</td>
+</tr>
+<tr>
+<td><strong>Phase 3：鲁棒性与验证</strong></td>
+<td>第 8–12 周</td>
+<td>证明不是过拟合</td>
+<td>walk-forward、DSR/PSR、Monte Carlo、压力测试</td>
+<td>Gate 3：统计显著</td>
+</tr>
+<tr>
+<td><strong>Phase 4：生产化与监控</strong></td>
+<td>第 12–16 周</td>
+<td>可监控、可熔断、可运维</td>
+<td>paper trading、监控面板、runbook、CI/CD</td>
+<td>Gate 4：可实盘</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>排期假设：1–2 名工程师 + 1 名研究员；数据可得性是关键路径。若只能做一件事，先做 Phase 0 的对账与 funding，因为它们决定后续所有结论是否可信。</p>
+</blockquote>
+<hr />
+<h2 id="3">3. 详细任务</h2>
+<h3 id="phase-0-12">Phase 0：数据与对账基线（第 1–2 周）</h3>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>任务</th>
+<th>交付物</th>
+<th>验收标准</th>
+<th>工作量</th>
+<th>依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P0-1</td>
+<td>建立统一成交/持仓数据契约</td>
+<td><code>schemas/trade_fill.schema.json</code>、<code>schemas/position_lot.schema.json</code></td>
+<td>字段含 <code>order_id</code>、<code>position_id</code>、<code>lot_id</code>、带时区时间戳、<code>quote/mid</code>、fee、funding、side、qty、price</td>
+<td>M</td>
+<td>现有 <code>trades.csv</code></td>
+</tr>
+<tr>
+<td>P0-2</td>
+<td>FIFO 对账 harness</td>
+<td><code>analysis/reconciliation.py</code> + CI 测试</td>
+<td>主分析与 <code>report.txt</code> 对账到 1e-5；rich 与 <code>close_events</code> 逐笔 100% 匹配</td>
+<td>S</td>
+<td>P0-1</td>
+</tr>
+<tr>
+<td>P0-3</td>
+<td>数据质量审计</td>
+<td><code>analysis/data_quality_audit.py</code></td>
+<td>缺失 bar、异常价格、退市/生存者偏差、拆分、时间对齐、look-ahead 检查</td>
+<td>M</td>
+<td>行情数据</td>
+</tr>
+<tr>
+<td>P0-4</td>
+<td>Funding/borrow 账本</td>
+<td><code>analysis/funding_model.py</code> + 报告章节</td>
+<td>支持 0.01%/0.03%/0.05%/0.10% 每日费率压力；输出调整后净收益/PF</td>
+<td>M</td>
+<td>资金费率数据</td>
+</tr>
+<tr>
+<td>P0-5</td>
+<td>报告自动化</td>
+<td>一条命令生成最终 HTML/MD</td>
+<td>不手工改报告；图表/表格全部由脚本生成</td>
+<td>S</td>
+<td>现有两个分析脚本</td>
+</tr>
+<tr>
+<td>P0-6</td>
+<td>数据快照与版本</td>
+<td><code>data/manifest</code>、配置 hash</td>
+<td>任何报告可追溯到数据快照 + 代码 commit + 参数</td>
+<td>S</td>
+<td>P0-1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phase 0 退出标准</strong>：<br />
+所有核心指标可对账；funding 压力进入指标；报告一条命令重生成；数据质量报告无 P0 级问题。</p>
+<hr />
+<h3 id="phase-1-35">Phase 1：执行与成本真实性（第 3–5 周）</h3>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>任务</th>
+<th>交付物</th>
+<th>验收标准</th>
+<th>工作量</th>
+<th>依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P1-1</td>
+<td>小时级成交时间 + quote/mid</td>
+<td>采集脚本、数据表</td>
+<td><code>fill_time</code> 到秒；记录 mid、bid/ask、spread；支持 UTC session</td>
+<td>L</td>
+<td>交易所 API</td>
+</tr>
+<tr>
+<td>P1-2</td>
+<td>止损滑点模型</td>
+<td><code>analysis/stop_slippage.py</code></td>
+<td>单独建模 stop fill；对比普通成交 42.68 bps 与止损 78.43 bps；输出 stop-limit/timeout 建议</td>
+<td>M</td>
+<td>P1-1</td>
+</tr>
+<tr>
+<td>P1-3</td>
+<td>订单生命周期漏斗</td>
+<td><code>analysis/order_funnel.py</code></td>
+<td>signal → order → fill 的转化率、拒绝原因、部分成交、TTL、maker/taker</td>
+<td>M</td>
+<td><code>execution_audit</code></td>
+</tr>
+<tr>
+<td>P1-4</td>
+<td>容量/冲击模型</td>
+<td><code>analysis/capacity.py</code></td>
+<td>participation vs ADV；1%/5% ADV 下的 AUM 上限；容量曲线</td>
+<td>M</td>
+<td>P1-1、成交量数据</td>
+</tr>
+<tr>
+<td>P1-5</td>
+<td>成本压力自动化</td>
+<td>报告章节 + CSV</td>
+<td>1x/2x/3x 成本、0.03%/day funding 下的 PF/净收益/MDD</td>
+<td>S</td>
+<td>P0-4、P1-4</td>
+</tr>
+<tr>
+<td>P1-6</td>
+<td>执行质量看板</td>
+<td>dashboard 页面</td>
+<td>按策略/品种/时段展示滑点、成交率、参与率、止损滑点</td>
+<td>M</td>
+<td>P1-1–P1-4</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phase 1 退出标准</strong>：<br />
+滑点可分解为点差/波动/冲击/参与率；止损滑点单独建模；容量至少给出 1%/5% ADV 两档；成本压力进入常规报告。</p>
+<hr />
+<h3 id="phase-2-58">Phase 2：策略与风险（第 5–8 周）</h3>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>任务</th>
+<th>交付物</th>
+<th>验收标准</th>
+<th>工作量</th>
+<th>依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P2-1</td>
+<td>hard_stop 逐笔审计</td>
+<td><code>analysis/stop_audit.py</code> + 报告</td>
+<td>50 笔 hard_stop 的止损距离、触发时点、滑点、跳空；对比 StateSwitch</td>
+<td>M</td>
+<td>主分析逐笔数据</td>
+</tr>
+<tr>
+<td>P2-2</td>
+<td>退出规则 A/B</td>
+<td>回测实验 + 统计</td>
+<td>比较 hard_stop、时间止损、移动止损、分批止盈；以 OOS PF/Sharpe/DSR 判断</td>
+<td>L</td>
+<td>P2-1、P3-1</td>
+</tr>
+<tr>
+<td>P2-3</td>
+<td>风险预算与暴露控制</td>
+<td><code>risk/budget.py</code></td>
+<td>单品种风险贡献上限（BNB/ETH）、最大并发仓位、gross exposure 上限、波动率目标</td>
+<td>M</td>
+<td>P0-1、P1-4</td>
+</tr>
+<tr>
+<td>P2-4</td>
+<td>Health gating counterfactual</td>
+<td><code>analysis/health_event_study.py</code></td>
+<td>比较“继续交易”vs“被 gating”的 forward return；给出保留/调整/关闭建议</td>
+<td>M</td>
+<td>rich 日志</td>
+</tr>
+<tr>
+<td>P2-5</td>
+<td>弱策略降权/停机</td>
+<td>策略注册表 + 规则</td>
+<td>TrendBreakdown、RangeMeanReversion 自动降权；连续亏损/滚动 PF 触发停机</td>
+<td>S</td>
+<td>策略注册表</td>
+</tr>
+<tr>
+<td>P2-6</td>
+<td>尾部风险控制</td>
+<td>风险模块</td>
+<td>单笔最大亏损、连续亏损、R 倍数上限、空头硬止损</td>
+<td>S</td>
+<td>P2-3</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phase 2 退出标准</strong>：<br />
+hard_stop 亏损显著下降或被证明不可改善；风险贡献不再集中在单一品种；health gating 有明确的保留/调整决策；退出规则有 OOS 证据。</p>
+<hr />
+<h3 id="phase-3-812">Phase 3：鲁棒性与验证（第 8–12 周）</h3>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>任务</th>
+<th>交付物</th>
+<th>验收标准</th>
+<th>工作量</th>
+<th>依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P3-1</td>
+<td>Walk-forward / rolling origin</td>
+<td><code>research/walk_forward.py</code></td>
+<td>训练/验证/测试滚动；参数稳定性热力图</td>
+<td>L</td>
+<td>P2-2</td>
+</tr>
+<tr>
+<td>P3-2</td>
+<td>多重检验校正</td>
+<td><code>research/deflated_sharpe.py</code></td>
+<td>PSR、DSR、bootstrap CI 进入报告；记录 trial 数</td>
+<td>M</td>
+<td>P3-1</td>
+</tr>
+<tr>
+<td>P3-3</td>
+<td>压力测试套件</td>
+<td><code>research/stress_suite.py</code></td>
+<td>2018/2020/2022/2023、funding shock、liquidity shock</td>
+<td>M</td>
+<td>P1-4、P0-4</td>
+</tr>
+<tr>
+<td>P3-4</td>
+<td>Monte Carlo / 风险路径</td>
+<td><code>research/monte_carlo.py</code></td>
+<td>权益分布、MDD 分布、risk of ruin、CVaR/Ulcer</td>
+<td>M</td>
+<td>P3-1</td>
+</tr>
+<tr>
+<td>P3-5</td>
+<td>Paper trading / shadow mode</td>
+<td>shadow 执行日志</td>
+<td>4–8 周 paper 成交；对比回测滑点/成交率/延迟</td>
+<td>L</td>
+<td>P1-1–P1-4</td>
+</tr>
+<tr>
+<td>P3-6</td>
+<td>模型卡/决策记录</td>
+<td><code>docs/research/model_cards/</code></td>
+<td>每个策略记录假设、适用 regime、失效条件、容量、成本</td>
+<td>S</td>
+<td>P3-1–P3-5</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phase 3 退出标准</strong>：<br />
+OOS PF/Sharpe 不显著恶化；DSR/PSR 达到门禁；paper 与回测的成本差异在容忍范围内；每个策略有模型卡。</p>
+<hr />
+<h3 id="phase-4-1216">Phase 4：生产化与监控（第 12–16 周）</h3>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>任务</th>
+<th>交付物</th>
+<th>验收标准</th>
+<th>工作量</th>
+<th>依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P4-1</td>
+<td>实盘执行适配</td>
+<td><code>live_trading/</code> 增强版</td>
+<td>订单状态机、幂等、交易所对账、断线恢复</td>
+<td>L</td>
+<td>P1-1–P1-4</td>
+</tr>
+<tr>
+<td>P4-2</td>
+<td>实时监控</td>
+<td>dashboard + alerts</td>
+<td>暴露、回撤、滚动 PF、funding、滑点、health 状态</td>
+<td>M</td>
+<td>P4-1</td>
+</tr>
+<tr>
+<td>P4-3</td>
+<td>CI/CD</td>
+<td>GitHub Actions/workflow</td>
+<td>FIFO/指标/成本/报告的回归测试；数据快照校验</td>
+<td>M</td>
+<td>P0-2、P0-5</td>
+</tr>
+<tr>
+<td>P4-4</td>
+<td>Runbook</td>
+<td><code>docs/runbook/trading.md</code></td>
+<td>数据延迟、拒单、funding spike、回撤突破的处置流程</td>
+<td>S</td>
+<td>P4-2</td>
+</tr>
+<tr>
+<td>P4-5</td>
+<td>实盘灰度</td>
+<td>小资金/低杠杆</td>
+<td>先 1 个策略/1 个品种，逐步扩容；每日对账</td>
+<td>L</td>
+<td>Gate 0–3</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phase 4 退出标准</strong>：<br />
+shadow/paper 运行 4–8 周；监控告警可用；runbook 演练通过；实盘前所有 Gate 通过。</p>
+<hr />
+<h2 id="4">4. 跨阶段工程纪律</h2>
+<h3 id="41">4.1 数据纪律</h3>
+<ul>
+<li><strong>单一事实来源</strong>：成交、持仓、行情、资金费分别有 schema；禁止多份手工 CSV。</li>
+<li><strong>时间戳必须带时区</strong>；<code>signal_time</code>、<code>order_time</code>、<code>fill_time</code>、<code>available_at</code> 分离，避免 look-ahead。</li>
+<li><strong>每一笔可追溯</strong>：<code>order_id → lot_id → position_id → close_event_id</code> 全链路。</li>
+<li><strong>数据快照</strong>：报告必须记录数据快照、代码 commit、参数 hash。</li>
+</ul>
+<h3 id="42">4.2 研究纪律</h3>
+<ul>
+<li><strong>先对账，再分析</strong>：任何指标先与原始 report/metrics 对账。</li>
+<li><strong>先看置信区间，再看点估计</strong>：PF、胜率、Sharpe、alpha 都必须有 CI。</li>
+<li><strong>先做 OOS，再做优化</strong>：退出规则、参数、品种选择都要 walk-forward。</li>
+<li><strong>先算成本，再谈收益</strong>：手续费、滑点、funding、borrow 全部纳入。</li>
+<li><strong>不要挑最好的一组</strong>：5 组回测要一起看；记录 trial 数，做 DSR/PSR。</li>
+<li><strong>不要用固定 5 bps 自我安慰</strong>：主日志的固定滑点不能代表真实执行。</li>
+</ul>
+<h3 id="43">4.3 风险纪律</h3>
+<ul>
+<li><strong>edge 不显著时不加杠杆</strong>：PF 5% 分位 &gt;1、单笔收益 CI &gt;0、PSR &gt;0.95 才考虑放大。</li>
+<li><strong>单品种/单策略风险贡献上限</strong>：BNB/ETH 这类高波动品种要单独限额。</li>
+<li><strong>最大并发仓位与 gross exposure 上限</strong>：避免 149% gross exposure、38 个并发 lot 这类簇聚。</li>
+<li><strong>资金费是硬约束</strong>：0.03%/day 就能吃掉 30% 净利润，必须进入净值。</li>
+<li><strong>容量是硬约束</strong>：1% ADV 只有约 3.24x 当前 AUM，超过后必须重新校准滑点。</li>
+</ul>
+<h3 id="44">4.4 工程纪律</h3>
+<ul>
+<li><strong>一条命令重生成报告</strong>：禁止手工改报告表格。</li>
+<li><strong>测试覆盖</strong>：FIFO、指标、成本、对账、报告生成都要有回归测试。</li>
+<li><strong>模型卡</strong>：每个策略记录假设、适用 regime、失效条件、容量、成本。</li>
+<li><strong>决策日志</strong>：每次参数/规则变更记录动机、证据、OOS 结果、回滚条件。</li>
+</ul>
+<hr />
+<h2 id="5-go-no-go">5. 决策门（Go / No-Go）</h2>
+<table>
+<thead>
+<tr>
+<th>Gate</th>
+<th>通过标准</th>
+<th>证据</th>
+<th>不通过怎么办</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Gate 0 数据</strong></td>
+<td>对账 100%；数据质量无 P0 问题；funding 可计算</td>
+<td>对账报告、数据质量报告</td>
+<td>先修数据，不进入策略优化</td>
+</tr>
+<tr>
+<td><strong>Gate 1 Edge</strong></td>
+<td>PF 5% CI 下限 &gt;1；单笔收益 CI &gt;0；PSR &gt;0.95；DSR &gt;0.8</td>
+<td>bootstrap、PSR/DSR、OOS</td>
+<td>不加仓、不实盘；继续研究</td>
+</tr>
+<tr>
+<td><strong>Gate 2 Cost</strong></td>
+<td>2x 成本 + 0.03%/day funding 下 PF &gt;1；容量 ≥ 目标 AUM</td>
+<td>成本压力、容量曲线</td>
+<td>优化执行/缩小规模</td>
+</tr>
+<tr>
+<td><strong>Gate 3 Risk</strong></td>
+<td>MDD/CVaR 在预算内；单品种风险贡献 &lt;上限；无过度杠杆</td>
+<td>风险报告、压力测试</td>
+<td>降暴露/加对冲/停策略</td>
+</tr>
+<tr>
+<td><strong>Gate 4 Live</strong></td>
+<td>Paper 4–8 周；成交率/滑点/延迟在容忍内；监控/runbook 就绪</td>
+<td>paper 对比、监控告警</td>
+<td>延长 paper，不实盘</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>目标值不是教条：可根据策略类型、资金规模、风险偏好调整，但必须在实盘前写进模型卡。</p>
+</blockquote>
+<hr />
+<h2 id="6">6. 度量与验收指标</h2>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align: right;">当前（主分析）</th>
+<th style="text-align: right;">建议目标</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Profit Factor 5% CI 下限</td>
+<td style="text-align: right;">0.845</td>
+<td style="text-align: right;">&gt; 1.0</td>
+<td>统计显著</td>
+</tr>
+<tr>
+<td>单笔净收益均值 90% CI</td>
+<td style="text-align: right;">-5.51%～-1.54%</td>
+<td style="text-align: right;">&gt; 0</td>
+<td>不能依赖右尾</td>
+</tr>
+<tr>
+<td>PSR</td>
+<td style="text-align: right;">0.744</td>
+<td style="text-align: right;">&gt; 0.95</td>
+<td>Sharpe &gt;0 的概率</td>
+</tr>
+<tr>
+<td>长样本 DSR</td>
+<td style="text-align: right;">0.587</td>
+<td style="text-align: right;">&gt; 0.80</td>
+<td>多重检验校正</td>
+</tr>
+<tr>
+<td>alpha t 值</td>
+<td style="text-align: right;">0.61</td>
+<td style="text-align: right;">&gt; 2.0</td>
+<td>基准回归</td>
+</tr>
+<tr>
+<td>成本 breakeven</td>
+<td style="text-align: right;">3.82x</td>
+<td style="text-align: right;">&gt; 3x</td>
+<td>成本容忍度</td>
+</tr>
+<tr>
+<td>0.03%/day funding 后 PF</td>
+<td style="text-align: right;">1.106</td>
+<td style="text-align: right;">&gt; 1.0</td>
+<td>资金费压力</td>
+</tr>
+<tr>
+<td>1% ADV 容量</td>
+<td style="text-align: right;">3.24x AUM</td>
+<td style="text-align: right;">≥ 目标 AUM</td>
+<td>容量约束</td>
+</tr>
+<tr>
+<td>止损滑点</td>
+<td style="text-align: right;">78.43 bps</td>
+<td style="text-align: right;">&lt; 50 bps</td>
+<td>执行优化</td>
+</tr>
+<tr>
+<td>分配拒绝率</td>
+<td style="text-align: right;">48.49%</td>
+<td style="text-align: right;">可解释/可优化</td>
+<td>信号漏斗</td>
+</tr>
+<tr>
+<td>最大 gross exposure</td>
+<td style="text-align: right;">149%</td>
+<td style="text-align: right;">&lt; 风险预算</td>
+<td>暴露控制</td>
+</tr>
+<tr>
+<td>单品种风险贡献</td>
+<td style="text-align: right;">BNB 31.24%</td>
+<td style="text-align: right;">&lt; 20%–25%</td>
+<td>风险集中</td>
+</tr>
+<tr>
+<td>health active 天数占比</td>
+<td style="text-align: right;">5.36%（2019-11 后）</td>
+<td style="text-align: right;">有 counterfactual 结论</td>
+<td>gating 决策</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="7">7. 关键路径与排期假设</h2>
+<p><strong>关键路径</strong>：</p>
+<pre><code class="language-text">数据契约/对账
+  → funding/borrow 账本
+    → 小时级时间 + quote/mid
+      → stop slippage / 容量模型
+        → hard_stop 审计 + 退出 A/B
+          → walk-forward / DSR
+            → paper trading
+              → 实盘灰度
+</code></pre>
+<p><strong>排期假设</strong>：</p>
+<ul>
+<li>1–2 名工程师、1 名研究员；</li>
+<li>数据可得：交易所历史成交/quote、funding rate、ADV；</li>
+<li>现有 <code>analysis/trade_history_analysis.py</code>、<code>analysis/trade_history_deep_analysis.py</code>、<code>backtest/reporting/trades.py</code>、<code>core/broker/fill_service.py</code>、<code>live_trading/</code> 可复用；</li>
+<li>16 周完成到 paper trading；实盘灰度另计。</li>
+</ul>
+<hr />
+<h2 id="8">8. 风险与缓解</h2>
+<table>
+<thead>
+<tr>
+<th>风险</th>
+<th>影响</th>
+<th>缓解</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>拿不到小时级/quote 数据</td>
+<td>无法验证 session/冲击</td>
+<td>先用 paper trading 采集；与交易所/数据商合作</td>
+</tr>
+<tr>
+<td>Funding/borrow 数据缺失</td>
+<td>高估收益</td>
+<td>用保守压力测试；把 funding 作为硬门禁</td>
+</tr>
+<tr>
+<td>过拟合</td>
+<td>OOS 失效</td>
+<td>walk-forward、DSR/PSR、参数稳定性、模型卡</td>
+</tr>
+<tr>
+<td>容量不足</td>
+<td>放大后滑点飙升</td>
+<td>1%/5% ADV 容量门禁；分批/限价执行</td>
+</tr>
+<tr>
+<td>止损滑点大</td>
+<td>尾部亏损扩大</td>
+<td>stop-limit/时间止损；单独 stop 模型</td>
+</tr>
+<tr>
+<td>Health gating 过度保守</td>
+<td>错过行情</td>
+<td>counterfactual/event study；参数敏感性</td>
+</tr>
+<tr>
+<td>数据/报表手工化</td>
+<td>不可复现</td>
+<td>一条命令生成报告；CI 回归</td>
+</tr>
+<tr>
+<td>实盘事故</td>
+<td>资金损失</td>
+<td>灰度、监控、runbook、熔断</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="9-next-10-actions">9. 立即可执行的下一步（Next 10 Actions）</h2>
+<ol>
+<li><strong>P0-1</strong> 定义 <code>trade_fill</code> / <code>position_lot</code> schema，先覆盖主分析 + rich 两份数据。</li>
+<li><strong>P0-2</strong> 把 FIFO 对账写成 CI 测试：主分析 vs <code>report.txt</code>、rich vs <code>close_events</code>。</li>
+<li><strong>P0-4</strong> 接入 funding/borrow 账本，先做 0.01%/0.03%/0.05%/0.10% 四档压力。</li>
+<li><strong>P0-5</strong> 把最终报告改成一条命令生成，禁止手工改表格。</li>
+<li><strong>P2-1</strong> 对 50 笔 hard_stop 做逐笔审计，输出止损距离/触发/滑点/跳空表。</li>
+<li><strong>P2-3</strong> 给 BNB/ETH 设置风险贡献上限，给 gross exposure/并发仓位设置硬上限。</li>
+<li><strong>P1-2</strong> 单独建模 stop slippage，对比普通成交 42.68 bps 与止损 78.43 bps。</li>
+<li><strong>P1-4</strong> 用 ADV 数据算 1%/5% 参与率下的容量曲线，写进模型卡。</li>
+<li><strong>P2-4</strong> 对 health gating 做 counterfactual，判断 2019-11 后仅 5.36% active 是保护还是过度保守。</li>
+<li><strong>P3-5</strong> 启动 paper trading，至少 4 周，对比回测 vs paper 的成交率/滑点/延迟。</li>
+</ol>
+<hr />
+<h2 id="10-definition-of-done">10. 定义完成（Definition of Done）</h2>
+<p>一个策略要进入实盘，必须同时满足：</p>
+<ul>
+<li>[ ] 数据对账 100%，无 P0 数据质量问题；</li>
+<li>[ ] PF 5% CI 下限 &gt;1，单笔收益 CI &gt;0；</li>
+<li>[ ] PSR &gt;0.95，长样本 DSR &gt;0.8；</li>
+<li>[ ] alpha t &gt;2，或明确说明策略是低 beta 绝对收益；</li>
+<li>[ ] 2x 成本 + 0.03%/day funding 下 PF &gt;1；</li>
+<li>[ ] 1% ADV 容量 ≥ 目标 AUM；</li>
+<li>[ ] MDD/CVaR 在预算内，单品种风险贡献 &lt;上限；</li>
+<li>[ ] hard_stop/退出规则有 OOS 证据；</li>
+<li>[ ] health gating 有 counterfactual 结论；</li>
+<li>[ ] paper trading 4–8 周，成交率/滑点/延迟达标；</li>
+<li>[ ] 监控、告警、runbook 就绪；</li>
+<li>[ ] 模型卡、决策日志、回滚条件完整。</li>
+</ul>
+<hr />
+<blockquote>
+<p>这份 Roadmap 的核心不是“做更多分析”，而是把分析结论转化为<strong>可执行的工程门禁</strong>：数据不对不分析，edge 不显著不加仓，成本/资金费不过关不实盘，容量不够不放大，监控/runbook 不全不上线。</p>
+</blockquote>
+</main>
+</div>
+</body>
+</html>
