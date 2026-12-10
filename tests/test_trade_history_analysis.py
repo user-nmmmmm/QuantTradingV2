@@ -107,3 +107,21 @@ def test_trade_metrics_win_rate_and_profit_factor():
     assert metrics["win_rate"] == 0.5
     assert metrics["profit_factor"] == 2.0
     assert metrics["expectancy"] == 5.0
+
+
+def test_blank_symbols_are_invalid_rather_than_the_string_nan():
+    import numpy as np
+    import pandas as pd
+
+    from analysis.trade_history_analysis import _normalize_fill_columns, _validate_fills
+
+    raw = pd.DataFrame({
+        "order_id": ["1", "2", "3"], "symbol": [np.nan, "", None], "side": ["buy", "sell", "buy"],
+        "fill_time": ["2024-01-01", "2024-01-02", "2024-01-03"],
+        "qty": [1, 1, 1], "fill_price": [100, 110, 100], "commission": [0, 0, 0],
+    })
+    frame = _normalize_fill_columns(raw)
+    reasons = _validate_fills(frame)
+
+    assert not frame["is_valid"].any()
+    assert all(reason.endswith("missing_symbol") for reason in reasons)
